@@ -10,7 +10,7 @@ from datetime import datetime
 import json
 
 # 添加src目录到Python路径
-sys.path.insert(0, os.path.join(os.path.dirname(__file__), '.'))
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..'))
 
 from MediaEngine import DeepSearchAgent, Config
 from config import DEEPSEEK_API_KEY, BOCHA_Web_Search_API_KEY
