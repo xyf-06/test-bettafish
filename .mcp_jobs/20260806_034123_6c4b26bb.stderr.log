@@ -1,0 +1,7 @@
+Traceback (most recent call last):
+  File "<string>", line 3, in <module>
+  File "E:\BETTAFISH_SSH_4090_RTC\mcp_server\bettafish_async_jobs.py", line 537, in run_job_from_file
+    _write_json(job_path, payload)
+  File "E:\BETTAFISH_SSH_4090_RTC\mcp_server\bettafish_async_jobs.py", line 85, in _write_json
+    os.replace(str(tmp_path), str(path))
+PermissionError: [WinError 5] ¾Ü¾ø·ÃÎÊ¡£: 'E:\\BETTAFISH_SSH_4090_RTC\\.mcp_jobs\\20260806_034123_6c4b26bb.json.tmp' -> 'E:\\BETTAFISH_SSH_4090_RTC\\.mcp_jobs\\20260806_034123_6c4b26bb.json'

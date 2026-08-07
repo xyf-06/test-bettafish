@@ -11,6 +11,7 @@ from loguru import logger
 from .base_node import StateMutationNode
 from ..state.state import State
 from ..prompts import SYSTEM_PROMPT_REPORT_STRUCTURE
+from ..utils.config import settings
 from ..utils.text_processing import (
     remove_reasoning_from_output,
     clean_json_tags,
@@ -62,7 +63,8 @@ class ReportStructureNode(StateMutationNode):
             
         except Exception as e:
             logger.exception(f"生成报告结构失败: {str(e)}")
-            raise e
+            logger.warning("报告结构生成失败，回退到默认结构继续执行")
+            return self._generate_default_structure()
     
     def process_output(self, output: str) -> List[Dict[str, str]]:
         """
@@ -183,7 +185,12 @@ class ReportStructureNode(StateMutationNode):
         try:
             # 生成报告结构
             report_structure = self.run(input_data, **kwargs)
-            
+
+            max_paragraphs = max(1, int(settings.MAX_PARAGRAPHS))
+            if len(report_structure) > max_paragraphs:
+                logger.info(f"报告结构段落数 {len(report_structure)} 超出上限，裁剪为 {max_paragraphs}")
+                report_structure = report_structure[:max_paragraphs]
+             
             # 设置查询和报告标题
             state.query = self.query
             if not state.report_title:
@@ -201,4 +208,15 @@ class ReportStructureNode(StateMutationNode):
             
         except Exception as e:
             logger.exception(f"状态更新失败: {str(e)}")
-            raise e
+            logger.warning("报告结构写入状态失败，回退到默认结构")
+            fallback_structure = self._generate_default_structure()[: max(1, int(settings.MAX_PARAGRAPHS))]
+            state.query = self.query
+            if not state.report_title:
+                state.report_title = f"关于'{self.query}'的深度研究报告"
+            if not state.paragraphs:
+                for paragraph_data in fallback_structure:
+                    state.add_paragraph(
+                        title=paragraph_data["title"],
+                        content=paragraph_data["content"]
+                    )
+            return state

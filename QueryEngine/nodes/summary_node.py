@@ -19,16 +19,49 @@ from ..utils.text_processing import (
     format_search_results_for_prompt
 )
 
-# 导入论坛读取工具
-import sys
 import os
-sys.path.append(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
-try:
-    from utils.forum_reader import get_latest_host_speech, format_host_speech_for_prompt
-    FORUM_READER_AVAILABLE = True
-except ImportError:
+
+ENABLE_FORUM_HOST_CONTEXT = os.getenv("ENABLE_FORUM_HOST_CONTEXT", "").lower() in {"1", "true", "yes", "on"}
+
+if ENABLE_FORUM_HOST_CONTEXT:
+    import sys
+
+    sys.path.append(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
+    try:
+        from utils.forum_reader import get_latest_host_speech, format_host_speech_for_prompt
+
+        FORUM_READER_AVAILABLE = True
+    except ImportError:
+        FORUM_READER_AVAILABLE = False
+        logger.warning("警告: 无法导入forum_reader模块，将跳过HOST发言读取功能")
+else:
     FORUM_READER_AVAILABLE = False
-    logger.warning("警告: 无法导入forum_reader模块，将跳过HOST发言读取功能")
+
+
+def _build_summary_message(data: Dict[str, Any]) -> str:
+    """
+    Build the model input message for summary nodes.
+
+    Forum HOST context is opt-in because the shared forum.log can leak unrelated
+    prior-task content into standalone QueryEngine runs and pollute reports.
+    """
+    message = json.dumps(data, ensure_ascii=False)
+
+    if not (ENABLE_FORUM_HOST_CONTEXT and FORUM_READER_AVAILABLE):
+        return message
+
+    try:
+        host_speech = get_latest_host_speech()
+        if not host_speech:
+            return message
+
+        enriched_data = data.copy()
+        enriched_data["host_speech"] = host_speech
+        formatted_host = format_host_speech_for_prompt(host_speech)
+        return formatted_host + "\n" + json.dumps(enriched_data, ensure_ascii=False)
+    except Exception as e:
+        logger.exception(f"读取HOST发言失败: {str(e)}")
+        return message
 
 
 class FirstSummaryNode(StateMutationNode):
@@ -48,12 +81,12 @@ class FirstSummaryNode(StateMutationNode):
         if isinstance(input_data, str):
             try:
                 data = json.loads(input_data)
-                required_fields = ["title", "content", "search_query", "search_results"]
+                required_fields = ["query", "title", "content", "search_query", "search_results"]
                 return all(field in data for field in required_fields)
             except JSONDecodeError:
                 return False
         elif isinstance(input_data, dict):
-            required_fields = ["title", "content", "search_query", "search_results"]
+            required_fields = ["query", "title", "content", "search_query", "search_results"]
             return all(field in input_data for field in required_fields)
         return False
     
@@ -78,24 +111,8 @@ class FirstSummaryNode(StateMutationNode):
             else:
                 data = input_data.copy() if isinstance(input_data, dict) else input_data
             
-            # 读取最新的HOST发言（如果可用）
-            if FORUM_READER_AVAILABLE:
-                try:
-                    host_speech = get_latest_host_speech()
-                    if host_speech:
-                        # 将HOST发言添加到输入数据中
-                        data['host_speech'] = host_speech
-                        logger.info(f"已读取HOST发言，长度: {len(host_speech)}字符")
-                except Exception as e:
-                    logger.exception(f"读取HOST发言失败: {str(e)}")
-            
-            # 转换为JSON字符串
-            message = json.dumps(data, ensure_ascii=False)
-            
-            # 如果有HOST发言，添加到消息前面作为参考
-            if FORUM_READER_AVAILABLE and 'host_speech' in data and data['host_speech']:
-                formatted_host = format_host_speech_for_prompt(data['host_speech'])
-                message = formatted_host + "\n" + message
+            # Build the prompt input. HOST context is opt-in to avoid report pollution.
+            message = _build_summary_message(data)
             
             logger.info("正在生成首次段落总结")
             
@@ -216,12 +233,12 @@ class ReflectionSummaryNode(StateMutationNode):
         if isinstance(input_data, str):
             try:
                 data = json.loads(input_data)
-                required_fields = ["title", "content", "search_query", "search_results", "paragraph_latest_state"]
+                required_fields = ["query", "title", "content", "search_query", "search_results", "paragraph_latest_state"]
                 return all(field in data for field in required_fields)
             except JSONDecodeError:
                 return False
         elif isinstance(input_data, dict):
-            required_fields = ["title", "content", "search_query", "search_results", "paragraph_latest_state"]
+            required_fields = ["query", "title", "content", "search_query", "search_results", "paragraph_latest_state"]
             return all(field in input_data for field in required_fields)
         return False
     
@@ -246,24 +263,8 @@ class ReflectionSummaryNode(StateMutationNode):
             else:
                 data = input_data.copy() if isinstance(input_data, dict) else input_data
             
-            # 读取最新的HOST发言（如果可用）
-            if FORUM_READER_AVAILABLE:
-                try:
-                    host_speech = get_latest_host_speech()
-                    if host_speech:
-                        # 将HOST发言添加到输入数据中
-                        data['host_speech'] = host_speech
-                        logger.info(f"已读取HOST发言，长度: {len(host_speech)}字符")
-                except Exception as e:
-                    logger.exception(f"读取HOST发言失败: {str(e)}")
-            
-            # 转换为JSON字符串
-            message = json.dumps(data, ensure_ascii=False)
-            
-            # 如果有HOST发言，添加到消息前面作为参考
-            if FORUM_READER_AVAILABLE and 'host_speech' in data and data['host_speech']:
-                formatted_host = format_host_speech_for_prompt(data['host_speech'])
-                message = formatted_host + "\n" + message
+            # Build the prompt input. HOST context is opt-in to avoid report pollution.
+            message = _build_summary_message(data)
             
             logger.info("正在生成反思总结")
             

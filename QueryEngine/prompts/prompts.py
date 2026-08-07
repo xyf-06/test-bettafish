@@ -23,9 +23,11 @@ output_schema_report_structure = {
 input_schema_first_search = {
     "type": "object",
     "properties": {
+        "query": {"type": "string"},
         "title": {"type": "string"},
         "content": {"type": "string"}
-    }
+    },
+    "required": ["query", "title", "content"]
 }
 
 # 首次搜索输出Schema
@@ -45,6 +47,7 @@ output_schema_first_search = {
 input_schema_first_summary = {
     "type": "object",
     "properties": {
+        "query": {"type": "string"},
         "title": {"type": "string"},
         "content": {"type": "string"},
         "search_query": {"type": "string"},
@@ -52,7 +55,8 @@ input_schema_first_summary = {
             "type": "array",
             "items": {"type": "string"}
         }
-    }
+    },
+    "required": ["query", "title", "content", "search_query", "search_results"]
 }
 
 # 首次总结输出Schema
@@ -67,10 +71,12 @@ output_schema_first_summary = {
 input_schema_reflection = {
     "type": "object",
     "properties": {
+        "query": {"type": "string"},
         "title": {"type": "string"},
         "content": {"type": "string"},
         "paragraph_latest_state": {"type": "string"}
-    }
+    },
+    "required": ["query", "title", "content", "paragraph_latest_state"]
 }
 
 # 反思输出Schema
@@ -90,6 +96,7 @@ output_schema_reflection = {
 input_schema_reflection_summary = {
     "type": "object",
     "properties": {
+        "query": {"type": "string"},
         "title": {"type": "string"},
         "content": {"type": "string"},
         "search_query": {"type": "string"},
@@ -98,7 +105,8 @@ input_schema_reflection_summary = {
             "items": {"type": "string"}
         },
         "paragraph_latest_state": {"type": "string"}
-    }
+    },
+    "required": ["query", "title", "content", "search_query", "search_results", "paragraph_latest_state"]
 }
 
 # 反思总结输出Schema
@@ -115,9 +123,11 @@ input_schema_report_formatting = {
     "items": {
         "type": "object",
         "properties": {
+            "query": {"type": "string"},
             "title": {"type": "string"},
             "paragraph_latest_state": {"type": "string"}
-        }
+        },
+        "required": ["query", "title", "paragraph_latest_state"]
     }
 }
 
@@ -134,6 +144,9 @@ SYSTEM_PROMPT_REPORT_STRUCTURE = f"""
 {json.dumps(output_schema_report_structure, indent=2, ensure_ascii=False)}
 </OUTPUT JSON SCHEMA>
 
+原始查询 query 是最高优先级锚点。每个段落标题和内容都必须保留 query 中的核心实体、产品型号、数字、时间和限定条件。
+不要生成“研究概述”“深度分析”等脱离 query 的泛化段落；如果 query 是产品/型号预测主题，章节应直接围绕发布时间、产品线、规格变化、价格、用户关注点和可信度展开。
+
 标题和内容属性将用于更深入的研究。
 确保输出是一个符合上述输出JSON模式定义的JSON对象。
 只返回JSON对象，不要有解释或额外文本。
@@ -146,6 +159,10 @@ SYSTEM_PROMPT_FIRST_SEARCH = f"""
 <INPUT JSON SCHEMA>
 {json.dumps(input_schema_first_search, indent=2, ensure_ascii=False)}
 </INPUT JSON SCHEMA>
+
+输入字段 query 是用户的原始查询，是最高优先级主题锚点。
+search_query 必须包含 query 中的核心实体/型号/数字/限定词，并结合当前段落 title、content 做精确搜索。
+禁止输出“最新研究进展综述”“相关主题研究”“研究概述”等泛化搜索词。
 
 你可以使用以下6种专业的新闻搜索工具：
 
@@ -200,6 +217,8 @@ SYSTEM_PROMPT_FIRST_SUMMARY = f"""
 <INPUT JSON SCHEMA>
 {json.dumps(input_schema_first_summary, indent=2, ensure_ascii=False)}
 </INPUT JSON SCHEMA>
+
+输入字段 query 是用户的原始查询，是最高优先级主题锚点。总结内容必须持续围绕 query，不要被搜索结果中的相邻主题带偏。
 
 **你的核心任务：创建信息密集、结构完整的新闻分析段落（每段不少于800-1200字）**
 
@@ -275,6 +294,10 @@ SYSTEM_PROMPT_REFLECTION = f"""
 {json.dumps(input_schema_reflection, indent=2, ensure_ascii=False)}
 </INPUT JSON SCHEMA>
 
+输入字段 query 是用户的原始查询，是最高优先级主题锚点。
+新的 search_query 必须继续保留 query 中的核心实体/型号/数字/限定词，并针对当前段落缺口补充搜索。
+禁止输出“最新研究进展综述”“相关主题研究”“研究概述”等泛化搜索词。
+
 你可以使用以下6种专业的新闻搜索工具：
 
 1. **basic_search_news** - 基础新闻搜索工具
@@ -314,6 +337,8 @@ SYSTEM_PROMPT_REFLECTION_SUMMARY = f"""
 {json.dumps(input_schema_reflection_summary, indent=2, ensure_ascii=False)}
 </INPUT JSON SCHEMA>
 
+输入字段 query 是用户的原始查询，是最高优先级主题锚点。更新段落时必须保持 query 主题，不要把报告改写成相邻或泛化研究主题。
+
 你的任务是根据搜索结果和预期内容丰富段落的当前最新状态。
 不要删除最新状态中的关键信息，尽量丰富它，只添加缺失的信息。
 适当地组织段落结构以便纳入报告中。
@@ -335,6 +360,8 @@ SYSTEM_PROMPT_REPORT_FORMATTING = f"""
 <INPUT JSON SCHEMA>
 {json.dumps(input_schema_report_formatting, indent=2, ensure_ascii=False)}
 </INPUT JSON SCHEMA>
+
+每个输入项中的 query 是用户原始查询，是最高优先级主题锚点。最终报告标题、摘要、章节和结论都必须围绕 query，不要把主题改写成相邻领域或泛化研究主题。
 
 **你的核心使命：创建一份事实准确、逻辑严密的专业新闻分析报告，不少于一万字**
 

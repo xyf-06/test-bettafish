@@ -4,6 +4,7 @@
 """
 
 import json
+import re
 from typing import Dict, Any, List
 from json.decoder import JSONDecodeError
 from loguru import logger
@@ -18,6 +19,7 @@ from ..utils.text_processing import (
     fix_incomplete_json,
     format_search_results_for_prompt
 )
+from ..utils.evidence_guard import EvidenceGuardError, build_evidence_pack, enforce_grounded_text
 
 # 导入论坛读取工具
 import sys
@@ -29,6 +31,18 @@ try:
 except ImportError:
     FORUM_READER_AVAILABLE = False
     logger.warning("无法导入forum_reader模块，将跳过HOST发言读取功能")
+
+
+def _extract_json_string_field(text: str, field_name: str) -> str:
+    pattern = r'"' + re.escape(field_name) + r'"\s*:\s*"(?P<value>.*)"\s*\}?[\s]*$'
+    match = re.search(pattern, text.strip(), flags=re.DOTALL)
+    if not match:
+        return ""
+    value = match.group("value")
+    try:
+        return json.loads('"' + value.replace("\\", "\\\\").replace('"', '\\"') + '"')
+    except Exception:
+        return value.replace("\\n", "\n").replace('\\"', '"').strip()
 
 
 class FirstSummaryNode(StateMutationNode):
@@ -77,6 +91,17 @@ class FirstSummaryNode(StateMutationNode):
                 data = json.loads(input_data)
             else:
                 data = input_data.copy() if isinstance(input_data, dict) else input_data
+            evidence_pack = build_evidence_pack(data.get("evidence_sources") or [])
+            if not evidence_pack.sources:
+                logger.warning("首次总结缺少 search_history 原始证据，跳过该段内容写入")
+                return ""
+            data["evidence_sources"] = evidence_pack.as_prompt_sources()
+            data["grounding_requirements"] = [
+                "只能使用 evidence_sources 中的原始 title/content/url 作为事实来源。",
+                "每一条结论句必须在句末标注证据编号，例如 [S1] 或 [S1][S2]。",
+                "所有数字、比例、日期、数量必须逐字出现在所引用证据的原始 title/content/url 中。",
+                "没有证据支持的判断、数字、案例、趋势、平台统计一律不要写。",
+            ]
             
             # 读取最新的HOST发言（如果可用）
             if FORUM_READER_AVAILABLE:
@@ -104,6 +129,7 @@ class FirstSummaryNode(StateMutationNode):
             
             # 处理响应
             processed_response = self.process_output(response)
+            processed_response = enforce_grounded_text(processed_response, evidence_pack)
             
             logger.info("成功生成首次段落总结")
             return processed_response
@@ -144,12 +170,12 @@ class FirstSummaryNode(StateMutationNode):
                         logger.info("JSON修复成功")
                     except JSONDecodeError:
                         logger.exception("JSON修复失败，直接使用清理后的文本")
-                        # 如果不是JSON格式，直接返回清理后的文本
-                        return cleaned_output
+                        extracted = _extract_json_string_field(cleaned_output, "paragraph_latest_state")
+                        return extracted or cleaned_output
                 else:
                     logger.exception("无法修复JSON，直接使用清理后的文本")
-                    # 如果不是JSON格式，直接返回清理后的文本
-                    return cleaned_output
+                    extracted = _extract_json_string_field(cleaned_output, "paragraph_latest_state")
+                    return extracted or cleaned_output
             
             # 提取段落内容
             if isinstance(result, dict):
@@ -191,10 +217,16 @@ class FirstSummaryNode(StateMutationNode):
             state.update_timestamp()
             return state
             
-        except Exception as e:
-            logger.exception(f"状态更新失败: {str(e)}")
+        except EvidenceGuardError as e:
+            logger.warning(f"First summary evidence guard blocked content; skipping paragraph update: {str(e)}")
+            if 0 <= paragraph_index < len(state.paragraphs):
+                state.paragraphs[paragraph_index].research.latest_summary = ""
+                state.update_timestamp()
+                return state
             raise e
-
+        except Exception as e:
+            logger.exception(f"??????: {str(e)}")
+            raise e
 
 class ReflectionSummaryNode(StateMutationNode):
     """根据反思搜索结果更新段落总结的节点"""
@@ -242,6 +274,17 @@ class ReflectionSummaryNode(StateMutationNode):
                 data = json.loads(input_data)
             else:
                 data = input_data.copy() if isinstance(input_data, dict) else input_data
+            evidence_pack = build_evidence_pack(data.get("evidence_sources") or [])
+            if not evidence_pack.sources:
+                logger.warning("反思总结缺少 search_history 原始证据，跳过该段内容写入")
+                return ""
+            data["evidence_sources"] = evidence_pack.as_prompt_sources()
+            data["grounding_requirements"] = [
+                "只能使用 evidence_sources 中的原始 title/content/url 作为事实来源。",
+                "每一条新增或保留的结论句必须在句末标注证据编号，例如 [S1] 或 [S1][S2]。",
+                "所有数字、比例、日期、数量必须逐字出现在所引用证据的原始 title/content/url 中。",
+                "没有证据支持的判断、数字、案例、趋势、平台统计一律删除，不要改写成貌似确定的结论。",
+            ]
             
             # 读取最新的HOST发言（如果可用）
             if FORUM_READER_AVAILABLE:
@@ -269,6 +312,16 @@ class ReflectionSummaryNode(StateMutationNode):
             
             # 处理响应
             processed_response = self.process_output(response)
+            try:
+                processed_response = enforce_grounded_text(processed_response, evidence_pack)
+            except EvidenceGuardError as guard_error:
+                logger.warning(f"反思总结未通过 evidence guard，回退到上一版段落: {str(guard_error)}")
+                fallback_response = data.get("paragraph_latest_state", "")
+                try:
+                    return enforce_grounded_text(fallback_response, evidence_pack)
+                except EvidenceGuardError as fallback_error:
+                    logger.warning(f"上一版段落也缺少 search_history 证据支撑，跳过该段: {str(fallback_error)}")
+                    return ""
             
             logger.info("成功生成反思总结")
             return processed_response
@@ -309,12 +362,12 @@ class ReflectionSummaryNode(StateMutationNode):
                         logger.info("JSON修复成功")
                     except JSONDecodeError:
                         logger.error("JSON修复失败，直接使用清理后的文本")
-                        # 如果不是JSON格式，直接返回清理后的文本
-                        return cleaned_output
+                        extracted = _extract_json_string_field(cleaned_output, "updated_paragraph_latest_state")
+                        return extracted or cleaned_output
                 else:
                     logger.error("无法修复JSON，直接使用清理后的文本")
-                    # 如果不是JSON格式，直接返回清理后的文本
-                    return cleaned_output
+                    extracted = _extract_json_string_field(cleaned_output, "updated_paragraph_latest_state")
+                    return extracted or cleaned_output
             
             # 提取更新后的段落内容
             if isinstance(result, dict):

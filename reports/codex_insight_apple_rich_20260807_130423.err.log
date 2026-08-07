@@ -1,0 +1,243 @@
+2026-08-07 13:04:25.437 | INFO     | InsightEngine.agent:__init__:64 - Insight Agent已初始化
+2026-08-07 13:04:25.441 | INFO     | InsightEngine.agent:__init__:65 - 使用LLM: {'provider': 'qwen3.5', 'model': 'qwen3.5', 'api_base': 'http://192.168.1.75:7788/v1'}
+2026-08-07 13:04:25.442 | INFO     | InsightEngine.agent:__init__:66 - 搜索工具集: MediaCrawlerDB (支持5种本地数据库查询工具)
+2026-08-07 13:04:25.442 | INFO     | InsightEngine.agent:__init__:67 - 情感分析: WeiboMultilingualSentiment (支持22种语言的情感分析)
+2026-08-07 13:04:25.443 | INFO     | InsightEngine.agent:research:462 - 
+============================================================
+2026-08-07 13:04:25.443 | INFO     | InsightEngine.agent:research:463 - 开始深度研究: 苹果手机
+2026-08-07 13:04:25.445 | INFO     | InsightEngine.agent:research:464 - ============================================================
+2026-08-07 13:04:25.447 | INFO     | InsightEngine.agent:_generate_report_structure:495 - 
+[步骤 1] 生成报告结构...
+2026-08-07 13:04:25.447 | INFO     | InsightEngine.nodes.report_structure_node:run:53 - 正在为查询生成报告结构: 苹果手机
+2026-08-07 13:05:04.247 | INFO     | InsightEngine.nodes.report_structure_node:process_output:85 - 清理后的输出: [
+  {
+    "title": "背景与事件概述",
+    "content": "梳理2026年上半年至8月初苹果手机相关动态，包括iPhone 18系列发布前预热信息、iOS 20系统更新动态以及供应链传闻；重点标注关键时间节点，如新品发布会预告、旧机型降价促销期、重大软件安全补丁发布；分析当前市场处于产品生命周期的哪个阶段（导入期、成长期或成熟期）；汇总官方通稿、行业媒体报道与用户反馈的初步信息，构建完整的事件时间轴；识别是否有突发性事件介入舆情场，如产品质量通报、反垄断调查进展或特定市场区域的合规问题，明确舆情爆发的初始触发点。"
+  },
+  {
+    "title": "舆情热度与传播分析",
+    "content": "统计全网（微博、抖音、知乎、小红书、Twitter/X）关于苹果手机核心关键词的提及量、讨论量及搜索指数趋势，绘制2026年7月至8月热度波动曲线；分析主要传播平台的内容类型分布（图文、短视频、直播）及流量贡献率；追踪KOL、科技博主及核心粉丝群体的传播路径，识别引爆话题的关键节点与传播链条；统计转发数、评论数、点赞数的互动数据，评估信息扩散的广度与深度；对比不同平台（如微博热搜与微信私域）的热度差异，定位舆论发酵的核心阵地及信息回流效应，确定舆论传播的主战场。"
+  },
+  {
+    "title": "公众情感与观点分析",
+    "content": "进行情感倾向量化分析，计算正面、中性、负面评论的比例分布，重点关注负面舆论的主要触发点（如价格、续航、信号稳定性）；提取高频关键词云，分析生态体验、创新不足、隐私安全、性价比等核心议题的讨论权重；梳理争议焦点，如安卓阵营对比、AI功能落地情况、环保政策影响等具体技术或商业决策点；识别极端观点与理性声音的声量对比，评估舆论场的极化程度及意见领袖对情绪走向的引导作用；汇总不同价值观层面的讨论，如果粉的品牌忠诚度与换机党的观望心理之间的博弈。"
+  },
+  {
+    "title": "不同群体与平台差异",
+    "content": "基于用户画像分析，拆解不同年龄层（Z世代、千禧一代、熟龄用户）对苹果手机的评价差异与需求痛点；对比不同地域（一线城市、新一线及下沉市场）的接受度、购买力预期及舆情反馈差异；分析不同职业群体（学生、职场白领、科技从业者）的关注维度差异，如性能党与颜值党的分歧；深入剖析各平台用户属性的差异，如知乎的技术极客讨论、小红书的时尚生活方式导向及微博的公共话题广场属性；评估不同群体间的观点冲突，识别特定圈层内的共鸣点与排斥点，构建用户分层观点矩阵。"
+  },
+  {
+    "title": "深层原因与社会影响",
+    "content": "探究公众情感背后的产业逻辑，分析全球半导体供应链变化、技术封锁对品牌形象及公众认知的影响；探讨技术主权与国产替代思潮下的消费者心理选择变化，以及消费主义在高端手机市场的表现；评估苹果手机舆论风向对国内手机行业竞争格局、创新策略及产业链发展的长远影响；分析舆论中反映出的社会消费观念变迁，从单纯追求品牌溢价转向追求实用主义、体验感及社会责任；总结此次舆情可能引发的政策监管关注点或行业标准调整，提出对未来品牌建设与公众关系管理的策略建议。"
+  }
+]
+2026-08-07 13:05:04.247 | INFO     | InsightEngine.nodes.report_structure_node:process_output:90 - JSON解析成功
+2026-08-07 13:05:04.247 | INFO     | InsightEngine.nodes.report_structure_node:process_output:144 - 成功验证 5 个段落结构
+2026-08-07 13:05:04.247 | INFO     | InsightEngine.nodes.report_structure_node:run:61 - 成功生成 5 个段落结构
+2026-08-07 13:05:04.251 | INFO     | InsightEngine.nodes.report_structure_node:mutate_state:191 - 报告结构段落数 5 超出上限，裁剪为 2
+2026-08-07 13:05:04.251 | INFO     | InsightEngine.nodes.report_structure_node:mutate_state:206 - 已将 2 个段落添加到状态中
+2026-08-07 13:05:04.251 | INFO     | InsightEngine.agent:_generate_report_structure:506 - 报告结构已生成，共 2 个段落:
+  1. 背景与事件概述
+2026-08-07 13:05:04.251 | INFO     | InsightEngine.agent:_generate_report_structure:506 - 报告结构已生成，共 2 个段落:
+  1. 背景与事件概述
+  2. 舆情热度与传播分析
+2026-08-07 13:05:04.252 | INFO     | InsightEngine.agent:_process_paragraphs:513 - 
+[步骤 2.1] 处理段落: 背景与事件概述
+2026-08-07 13:05:04.252 | INFO     | InsightEngine.agent:_process_paragraphs:514 - --------------------------------------------------
+2026-08-07 13:05:04.254 | INFO     | InsightEngine.agent:_initial_search_and_summary:544 -   - 生成搜索查询...
+2026-08-07 13:05:04.254 | INFO     | InsightEngine.nodes.search_node:run:136 - 正在生成首次搜索查询
+2026-08-07 13:05:18.172 | INFO     | InsightEngine.nodes.search_node:process_output:173 - 清理后的输出: {
+  "search_query": "苹果2026新品 用户吐槽",
+  "search_tool": "search_topic_by_date",
+  "reasoning": "需要覆盖2026年1月到8月的完整时间线，使用按日期搜索工具可精准追踪事件演变。搜索词采用网民口语化表达（'吐槽'替代'反馈'），结合'2026新品'聚焦当前产品周期阶段。通过启用情感分析自动识别用户对发布会、系统更新、降价促销等节点的情绪波动，并捕捉供应链传闻等突发舆情。日期范围覆盖预热期、发布期到促销期的完整生命周期数据。",
+  "start_date": "2026-01-01",
+  "end_date": "2026-08-07",
+  "enable_sentiment": true
+}
+2026-08-07 13:05:18.176 | INFO     | InsightEngine.nodes.search_node:process_output:178 - JSON解析成功
+2026-08-07 13:05:18.179 | INFO     | InsightEngine.nodes.search_node:run:144 - 生成搜索查询: 苹果手机 背景与事件概述
+2026-08-07 13:05:18.179 | INFO     | InsightEngine.agent:_initial_search_and_summary:550 -   - 搜索查询: 苹果手机 背景与事件概述
+2026-08-07 13:05:18.179 | INFO     | InsightEngine.agent:_initial_search_and_summary:551 -   - 选择的工具: search_topic_globally
+2026-08-07 13:05:18.179 | INFO     | InsightEngine.agent:_initial_search_and_summary:552 -   - 推理: 需要覆盖2026年1月到8月的完整时间线，使用按日期搜索工具可精准追踪事件演变。搜索词采用网民口语化表达（'吐槽'替代'反馈'），结合'2026新品'聚焦当前产品周期阶段。通过启用情感分析自动识别用户对发布会、系统更新、降价促销等节点的情绪波动，并捕捉供应链传闻等突发舆情。日期范围覆盖预热期、发布期到促销期的完整生命周期数据。
+2026-08-07 13:05:18.179 | INFO     | InsightEngine.agent:_initial_search_and_summary:555 -   - 执行数据库查询...
+2026-08-07 13:05:18.179 | INFO     | InsightEngine.agent:execute_search_tool:186 -   → 执行数据库查询工具: search_topic_globally
+2026-08-07 13:05:18.179 | INFO     | InsightEngine.tools.keyword_optimizer:optimize_keywords:74 - \U0001f50d 关键词优化中间件: 处理查询 '苹果手机 背景与事件概述'
+2026-08-07 13:05:50.338 | INFO     | InsightEngine.tools.keyword_optimizer:optimize_keywords:104 - \u2705 优化成功: 20个关键词
+   1. '苹果手机'
+   2. 'iPhone'
+   3. '苹果'
+   4. '苹果大瓜'
+   5. '苹果爆料'
+   6. '果粉吐槽'
+   7. '苹果降价'
+   8. '苹果涨价'
+   9. '苹果信号'
+   10. '苹果发热'
+   11. '苹果故障'
+   12. '苹果客服'
+   13. '苹果维权'
+   14. '苹果新机'
+   15. '苹果发布会'
+   16. '苹果内幕'
+   17. '苹果黑料'
+   18. '苹果翻车'
+   19. '苹果避雷'
+   20. '苹果被坑'
+2026-08-07 13:05:50.342 | INFO     | InsightEngine.agent:execute_search_tool:231 -   \U0001f50d 原始查询: '苹果手机 背景与事件概述'
+2026-08-07 13:05:50.342 | INFO     | InsightEngine.agent:execute_search_tool:232 -   \u2728 优化后关键词: ['苹果手机', 'iPhone', '苹果', '苹果大瓜', '苹果爆料', '果粉吐槽', '苹果降价', '苹果涨价', '苹果信号', '苹果发热', '苹果故障', '苹果客服', '苹果维权', '苹果新机', '苹果发布会', '苹果内幕', '苹果黑料', '苹果翻车', '苹果避雷', '苹果被坑']
+2026-08-07 13:05:50.342 | INFO     | InsightEngine.agent:execute_search_tool:239 -   \U0001f9ed 锚定执行查询: ['苹果手机 背景与事件概述', '苹果手机', 'iPhone', '苹果手机 苹果', '苹果手机 苹果大瓜', '苹果手机 苹果爆料', '苹果手机 果粉吐槽', '苹果手机 苹果降价', '苹果手机 苹果涨价', '苹果手机 苹果信号', '苹果手机 苹果发热', '苹果手机 苹果故障']
+2026-08-07 13:05:50.342 | INFO     | InsightEngine.agent:execute_search_tool:246 -     查询关键词: '苹果手机 背景与事件概述'
+2026-08-07 13:05:50.346 | INFO     | InsightEngine.tools.search:search_topic_globally:230 - --- TOOL: 全局话题搜索 (params: {'topic': '苹果手机 背景与事件概述', 'limit_per_table': 20}) ---
+2026-08-07 13:05:50.857 | INFO     | InsightEngine.agent:execute_search_tool:286 -      未找到结果
+2026-08-07 13:05:50.857 | INFO     | InsightEngine.agent:execute_search_tool:246 -     查询关键词: '苹果手机'
+2026-08-07 13:05:50.857 | INFO     | InsightEngine.tools.search:search_topic_globally:230 - --- TOOL: 全局话题搜索 (params: {'topic': '苹果手机', 'limit_per_table': 20}) ---
+2026-08-07 13:05:51.216 | INFO     | InsightEngine.agent:execute_search_tool:282 -      找到 1 条结果
+2026-08-07 13:05:51.216 | INFO     | InsightEngine.agent:execute_search_tool:246 -     查询关键词: 'iPhone'
+2026-08-07 13:05:51.216 | INFO     | InsightEngine.tools.search:search_topic_globally:230 - --- TOOL: 全局话题搜索 (params: {'topic': 'iPhone', 'limit_per_table': 20}) ---
+2026-08-07 13:05:51.589 | INFO     | InsightEngine.agent:execute_search_tool:282 -      找到 4 条结果
+2026-08-07 13:05:51.591 | INFO     | InsightEngine.agent:execute_search_tool:246 -     查询关键词: '苹果手机 苹果'
+2026-08-07 13:05:51.591 | INFO     | InsightEngine.tools.search:search_topic_globally:230 - --- TOOL: 全局话题搜索 (params: {'topic': '苹果手机 苹果', 'limit_per_table': 20}) ---
+2026-08-07 13:05:51.991 | INFO     | InsightEngine.agent:execute_search_tool:286 -      未找到结果
+2026-08-07 13:05:51.993 | INFO     | InsightEngine.agent:execute_search_tool:246 -     查询关键词: '苹果手机 苹果大瓜'
+2026-08-07 13:05:51.993 | INFO     | InsightEngine.tools.search:search_topic_globally:230 - --- TOOL: 全局话题搜索 (params: {'topic': '苹果手机 苹果大瓜', 'limit_per_table': 20}) ---
+2026-08-07 13:05:52.376 | INFO     | InsightEngine.agent:execute_search_tool:286 -      未找到结果
+2026-08-07 13:05:52.380 | INFO     | InsightEngine.agent:execute_search_tool:246 -     查询关键词: '苹果手机 苹果爆料'
+2026-08-07 13:05:52.381 | INFO     | InsightEngine.tools.search:search_topic_globally:230 - --- TOOL: 全局话题搜索 (params: {'topic': '苹果手机 苹果爆料', 'limit_per_table': 20}) ---
+2026-08-07 13:05:52.739 | INFO     | InsightEngine.agent:execute_search_tool:286 -      未找到结果
+2026-08-07 13:05:52.740 | INFO     | InsightEngine.agent:execute_search_tool:246 -     查询关键词: '苹果手机 果粉吐槽'
+2026-08-07 13:05:52.740 | INFO     | InsightEngine.tools.search:search_topic_globally:230 - --- TOOL: 全局话题搜索 (params: {'topic': '苹果手机 果粉吐槽', 'limit_per_table': 20}) ---
+2026-08-07 13:05:53.074 | INFO     | InsightEngine.agent:execute_search_tool:286 -      未找到结果
+2026-08-07 13:05:53.078 | INFO     | InsightEngine.agent:execute_search_tool:246 -     查询关键词: '苹果手机 苹果降价'
+2026-08-07 13:05:53.078 | INFO     | InsightEngine.tools.search:search_topic_globally:230 - --- TOOL: 全局话题搜索 (params: {'topic': '苹果手机 苹果降价', 'limit_per_table': 20}) ---
+2026-08-07 13:05:53.462 | INFO     | InsightEngine.agent:execute_search_tool:286 -      未找到结果
+2026-08-07 13:05:53.464 | INFO     | InsightEngine.agent:execute_search_tool:246 -     查询关键词: '苹果手机 苹果涨价'
+2026-08-07 13:05:53.464 | INFO     | InsightEngine.tools.search:search_topic_globally:230 - --- TOOL: 全局话题搜索 (params: {'topic': '苹果手机 苹果涨价', 'limit_per_table': 20}) ---
+2026-08-07 13:05:53.852 | INFO     | InsightEngine.agent:execute_search_tool:286 -      未找到结果
+2026-08-07 13:05:53.854 | INFO     | InsightEngine.agent:execute_search_tool:246 -     查询关键词: '苹果手机 苹果信号'
+2026-08-07 13:05:53.855 | INFO     | InsightEngine.tools.search:search_topic_globally:230 - --- TOOL: 全局话题搜索 (params: {'topic': '苹果手机 苹果信号', 'limit_per_table': 20}) ---
+2026-08-07 13:05:54.199 | INFO     | InsightEngine.agent:execute_search_tool:286 -      未找到结果
+2026-08-07 13:05:54.201 | INFO     | InsightEngine.agent:execute_search_tool:246 -     查询关键词: '苹果手机 苹果发热'
+2026-08-07 13:05:54.201 | INFO     | InsightEngine.tools.search:search_topic_globally:230 - --- TOOL: 全局话题搜索 (params: {'topic': '苹果手机 苹果发热', 'limit_per_table': 20}) ---
+2026-08-07 13:05:54.552 | INFO     | InsightEngine.agent:execute_search_tool:286 -      未找到结果
+2026-08-07 13:05:54.552 | INFO     | InsightEngine.agent:execute_search_tool:246 -     查询关键词: '苹果手机 苹果故障'
+2026-08-07 13:05:54.552 | INFO     | InsightEngine.tools.search:search_topic_globally:230 - --- TOOL: 全局话题搜索 (params: {'topic': '苹果手机 苹果故障', 'limit_per_table': 20}) ---
+2026-08-07 13:05:54.869 | INFO     | InsightEngine.agent:execute_search_tool:286 -      未找到结果
+2026-08-07 13:05:54.879 | WARNING  | InsightEngine.agent:execute_search_tool:298 -   Topic filter: dropped 2 off-topic search results for anchor '苹果手机'
+2026-08-07 13:05:54.879 | INFO     | InsightEngine.agent:execute_search_tool:299 -   总计找到 5 条结果，去重后 3 条
+2026-08-07 13:05:54.879 | INFO     | InsightEngine.agent:execute_search_tool:320 -   \U0001f3ad 开始对搜索结果进行情感分析...
+2026-08-07 13:05:54.879 | INFO     | InsightEngine.agent:_perform_sentiment_analysis:362 -      情感分析功能已禁用，直接透传原始文本
+2026-08-07 13:05:54.879 | INFO     | InsightEngine.agent:execute_search_tool:325 -   \u2705 情感分析完成
+2026-08-07 13:05:54.879 | INFO     | InsightEngine.agent:_initial_search_and_summary:642 -   - 找到 3 个搜索结果
+    1. 我的苹果手机是外国人拿来暗杀我的... (发布于: 2026-08-04T21:42:36)
+    2. 如果不打游戏的话，大家觉得iPhone 17 Pro能不能用8年[受虐滑稽]？#iPhone17# ... (发布于: 2026-08-06T00:00:00)
+    3. 干了一个多月暑假工发了1w，有点想换这个17pm了。想把这个当自己考研的奖励，最近每天晚上都在刷多多... (发布于: 2026-08-04T00:00:00)
+2026-08-07 13:05:54.879 | INFO     | InsightEngine.agent:_initial_search_and_summary:650 -   - 生成初始总结...
+2026-08-07 13:05:54.880 | DEBUG    | utils.forum_reader:get_latest_host_speech:25 - forum.log文件不存在
+2026-08-07 13:05:54.881 | INFO     | InsightEngine.nodes.summary_node:run:125 - 正在生成首次段落总结
+2026-08-07 13:06:43.927 | INFO     | InsightEngine.nodes.summary_node:process_output:157 - 清理后的输出: {
+  "paragraph_latest_state": "检索到的讨论中包含标题为“我的苹果手机是外国人拿来暗杀我的”的内容 [S1]。有用户在社区提问如果不打游戏的话 iPhone 17 Pro 能不能用8年 [S2]。部分用户记录了个人购机计划，称干了一个多月暑假工发了1w，有点想换17pm了 [S3]。该用户表示想把收入当自己考研的奖励，最近每天晚上都在刷多多根本睡不着，在纠结是直接满足自己还是等18 [S3]。"
+}
+2026-08-07 13:06:43.935 | INFO     | InsightEngine.nodes.summary_node:process_output:162 - JSON解析成功
+2026-08-07 13:06:43.935 | INFO     | InsightEngine.nodes.summary_node:run:134 - 成功生成首次段落总结
+2026-08-07 13:06:43.935 | INFO     | InsightEngine.nodes.summary_node:mutate_state:213 - 已更新段落 0 的首次总结
+2026-08-07 13:06:43.935 | INFO     | InsightEngine.agent:_initial_search_and_summary:670 -   - 初始总结完成
+2026-08-07 13:06:43.935 | INFO     | InsightEngine.agent:_reflection_loop:682 -   - 反思 1/1...
+2026-08-07 13:06:43.935 | INFO     | InsightEngine.nodes.search_node:run:279 - 正在进行反思并生成新搜索查询
+2026-08-07 13:07:10.024 | INFO     | InsightEngine.nodes.search_node:process_output:316 - 清理后的输出: {
+  "search_query": "iPhone 18 上市时间, 17 Pro 价格跳水, 等等党胜利, 苹果 2026 新款",
+  "search_tool": "search_topic_on_platform",
+  "reasoning": "当前段落内容过于依赖个别用户（如暑期工学生）的碎片化日记，缺乏对整体市场趋势的宏观支撑。为了深化'背景与事件概述'，需要：1. 验证'等待 iPhone 18'是否为普遍的社会情绪，而非个例；2. 补充具体时间节点（如官方预热、具体发布日），以完善时间轴；3. 捕捉市场动态（如降价、背刺），增加舆情的真实感和争议点。选择微博平台是因为其作为舆论集散地，最能反映大众对'换机'、'等新款'的普遍态度及突发话题。关键词使用'等等党胜利'、'价格跳水'等接地气的网络用语，避免官方化，旨在挖掘网民真实吐槽与讨论焦点。",
+  "start_date": "2026-08-01",
+  "end_date": "2026-08-07",
+  "platform": "weibo",
+  "time_period": "week",
+  "enable_sentiment": true,
+  "texts": []
+}
+2026-08-07 13:07:10.028 | INFO     | InsightEngine.nodes.search_node:process_output:321 - JSON解析成功
+2026-08-07 13:07:10.028 | INFO     | InsightEngine.nodes.search_node:run:287 - 反思生成搜索查询: iPhone 18 上市时间, 17 Pro 价格跳水, 等等党胜利, 苹果 2026 新款
+2026-08-07 13:07:10.028 | INFO     | InsightEngine.agent:_reflection_loop:705 -     反思查询: iPhone 18 上市时间, 17 Pro 价格跳水, 等等党胜利, 苹果 2026 新款
+2026-08-07 13:07:10.028 | INFO     | InsightEngine.agent:_reflection_loop:706 -     选择的工具: search_topic_globally
+2026-08-07 13:07:10.028 | INFO     | InsightEngine.agent:_reflection_loop:707 -     反思推理: 当前段落内容过于依赖个别用户（如暑期工学生）的碎片化日记，缺乏对整体市场趋势的宏观支撑。为了深化'背景与事件概述'，需要：1. 验证'等待 iPhone 18'是否为普遍的社会情绪，而非个例；2. 补充具体时间节点（如官方预热、具体发布日），以完善时间轴；3. 捕捉市场动态（如降价、背刺），增加舆情的真实感和争议点。选择微博平台是因为其作为舆论集散地，最能反映大众对'换机'、'等新款'的普遍态度及突发话题。关键词使用'等等党胜利'、'价格跳水'等接地气的网络用语，避免官方化，旨在挖掘网民真实吐槽与讨论焦点。
+2026-08-07 13:07:10.032 | INFO     | InsightEngine.agent:execute_search_tool:186 -   → 执行数据库查询工具: search_topic_globally
+2026-08-07 13:07:10.032 | INFO     | InsightEngine.tools.keyword_optimizer:optimize_keywords:74 - \U0001f50d 关键词优化中间件: 处理查询 'iPhone 18 上市时间, 17 Pro 价格跳水, 等等党胜利, 苹果 2026 新款'
+2026-08-07 13:07:42.865 | INFO     | InsightEngine.tools.keyword_optimizer:optimize_keywords:104 - \u2705 优化成功: 18个关键词
+   1. '苹果'
+   2. 'iPhone18'
+   3. '苹果 18'
+   4. 'iPhone17Pro'
+   5. '等等党'
+   6. '等等党胜利'
+   7. '价格跳水'
+   8. '降价'
+   9. '上市时间'
+   10. '2026 新款'
+   11. '苹果新机'
+   12. '入手价格'
+   13. '真香'
+   14. '劝退'
+   15. '再等等'
+   16. '啥时候出'
+   17. '果粉'
+   18. '抄底'
+2026-08-07 13:07:42.871 | INFO     | InsightEngine.agent:execute_search_tool:231 -   \U0001f50d 原始查询: 'iPhone 18 上市时间, 17 Pro 价格跳水, 等等党胜利, 苹果 2026 新款'
+2026-08-07 13:07:42.871 | INFO     | InsightEngine.agent:execute_search_tool:232 -   \u2728 优化后关键词: ['苹果', 'iPhone18', '苹果 18', 'iPhone17Pro', '等等党', '等等党胜利', '价格跳水', '降价', '上市时间', '2026 新款', '苹果新机', '入手价格', '真香', '劝退', '再等等', '啥时候出', '果粉', '抄底']
+2026-08-07 13:07:42.871 | INFO     | InsightEngine.agent:execute_search_tool:239 -   \U0001f9ed 锚定执行查询: ['iPhone 18 上市时间, 17 Pro 价格跳水, 等等党胜利, 苹果 2026 新款', '苹果手机 苹果', 'iPhone18', '苹果手机 苹果 18', 'iPhone17Pro', '苹果手机 等等党', '苹果手机 等等党胜利', '苹果手机 价格跳水', '苹果手机 降价', '苹果手机 上市时间', '苹果手机 2026 新款', '苹果手机 苹果新机']
+2026-08-07 13:07:42.871 | INFO     | InsightEngine.agent:execute_search_tool:246 -     查询关键词: 'iPhone 18 上市时间, 17 Pro 价格跳水, 等等党胜利, 苹果 2026 新款'
+2026-08-07 13:07:42.871 | INFO     | InsightEngine.tools.search:search_topic_globally:230 - --- TOOL: 全局话题搜索 (params: {'topic': 'iPhone 18 上市时间, 17 Pro 价格跳水, 等等党胜利, 苹果 2026 新款', 'limit_per_table': 20}) ---
+2026-08-07 13:07:43.342 | INFO     | InsightEngine.agent:execute_search_tool:286 -      未找到结果
+2026-08-07 13:07:43.346 | INFO     | InsightEngine.agent:execute_search_tool:246 -     查询关键词: '苹果手机 苹果'
+2026-08-07 13:07:43.346 | INFO     | InsightEngine.tools.search:search_topic_globally:230 - --- TOOL: 全局话题搜索 (params: {'topic': '苹果手机 苹果', 'limit_per_table': 20}) ---
+2026-08-07 13:07:43.693 | INFO     | InsightEngine.agent:execute_search_tool:286 -      未找到结果
+2026-08-07 13:07:43.699 | INFO     | InsightEngine.agent:execute_search_tool:246 -     查询关键词: 'iPhone18'
+2026-08-07 13:07:43.699 | INFO     | InsightEngine.tools.search:search_topic_globally:230 - --- TOOL: 全局话题搜索 (params: {'topic': 'iPhone18', 'limit_per_table': 20}) ---
+2026-08-07 13:07:44.056 | INFO     | InsightEngine.agent:execute_search_tool:282 -      找到 1 条结果
+2026-08-07 13:07:44.060 | INFO     | InsightEngine.agent:execute_search_tool:246 -     查询关键词: '苹果手机 苹果 18'
+2026-08-07 13:07:44.060 | INFO     | InsightEngine.tools.search:search_topic_globally:230 - --- TOOL: 全局话题搜索 (params: {'topic': '苹果手机 苹果 18', 'limit_per_table': 20}) ---
+2026-08-07 13:07:44.521 | INFO     | InsightEngine.agent:execute_search_tool:286 -      未找到结果
+2026-08-07 13:07:44.521 | INFO     | InsightEngine.agent:execute_search_tool:246 -     查询关键词: 'iPhone17Pro'
+2026-08-07 13:07:44.521 | INFO     | InsightEngine.tools.search:search_topic_globally:230 - --- TOOL: 全局话题搜索 (params: {'topic': 'iPhone17Pro', 'limit_per_table': 20}) ---
+2026-08-07 13:07:44.861 | INFO     | InsightEngine.agent:execute_search_tool:282 -      找到 2 条结果
+2026-08-07 13:07:44.866 | INFO     | InsightEngine.agent:execute_search_tool:246 -     查询关键词: '苹果手机 等等党'
+2026-08-07 13:07:44.866 | INFO     | InsightEngine.tools.search:search_topic_globally:230 - --- TOOL: 全局话题搜索 (params: {'topic': '苹果手机 等等党', 'limit_per_table': 20}) ---
+2026-08-07 13:07:45.246 | INFO     | InsightEngine.agent:execute_search_tool:286 -      未找到结果
+2026-08-07 13:07:45.250 | INFO     | InsightEngine.agent:execute_search_tool:246 -     查询关键词: '苹果手机 等等党胜利'
+2026-08-07 13:07:45.250 | INFO     | InsightEngine.tools.search:search_topic_globally:230 - --- TOOL: 全局话题搜索 (params: {'topic': '苹果手机 等等党胜利', 'limit_per_table': 20}) ---
+2026-08-07 13:07:45.638 | INFO     | InsightEngine.agent:execute_search_tool:286 -      未找到结果
+2026-08-07 13:07:45.640 | INFO     | InsightEngine.agent:execute_search_tool:246 -     查询关键词: '苹果手机 价格跳水'
+2026-08-07 13:07:45.640 | INFO     | InsightEngine.tools.search:search_topic_globally:230 - --- TOOL: 全局话题搜索 (params: {'topic': '苹果手机 价格跳水', 'limit_per_table': 20}) ---
+2026-08-07 13:07:45.978 | INFO     | InsightEngine.agent:execute_search_tool:286 -      未找到结果
+2026-08-07 13:07:45.980 | INFO     | InsightEngine.agent:execute_search_tool:246 -     查询关键词: '苹果手机 降价'
+2026-08-07 13:07:45.980 | INFO     | InsightEngine.tools.search:search_topic_globally:230 - --- TOOL: 全局话题搜索 (params: {'topic': '苹果手机 降价', 'limit_per_table': 20}) ---
+2026-08-07 13:07:46.328 | INFO     | InsightEngine.agent:execute_search_tool:286 -      未找到结果
+2026-08-07 13:07:46.335 | INFO     | InsightEngine.agent:execute_search_tool:246 -     查询关键词: '苹果手机 上市时间'
+2026-08-07 13:07:46.335 | INFO     | InsightEngine.tools.search:search_topic_globally:230 - --- TOOL: 全局话题搜索 (params: {'topic': '苹果手机 上市时间', 'limit_per_table': 20}) ---
+2026-08-07 13:07:46.696 | INFO     | InsightEngine.agent:execute_search_tool:286 -      未找到结果
+2026-08-07 13:07:46.700 | INFO     | InsightEngine.agent:execute_search_tool:246 -     查询关键词: '苹果手机 2026 新款'
+2026-08-07 13:07:46.700 | INFO     | InsightEngine.tools.search:search_topic_globally:230 - --- TOOL: 全局话题搜索 (params: {'topic': '苹果手机 2026 新款', 'limit_per_table': 20}) ---
+2026-08-07 13:07:47.038 | INFO     | InsightEngine.agent:execute_search_tool:286 -      未找到结果
+2026-08-07 13:07:47.044 | INFO     | InsightEngine.agent:execute_search_tool:246 -     查询关键词: '苹果手机 苹果新机'
+2026-08-07 13:07:47.044 | INFO     | InsightEngine.tools.search:search_topic_globally:230 - --- TOOL: 全局话题搜索 (params: {'topic': '苹果手机 苹果新机', 'limit_per_table': 20}) ---
+2026-08-07 13:07:47.449 | INFO     | InsightEngine.agent:execute_search_tool:286 -      未找到结果
+2026-08-07 13:07:47.454 | INFO     | InsightEngine.agent:execute_search_tool:299 -   总计找到 3 条结果，去重后 2 条
+2026-08-07 13:07:47.454 | INFO     | InsightEngine.agent:execute_search_tool:320 -   \U0001f3ad 开始对搜索结果进行情感分析...
+2026-08-07 13:07:47.454 | INFO     | InsightEngine.agent:_perform_sentiment_analysis:362 -      情感分析功能已禁用，直接透传原始文本
+2026-08-07 13:07:47.454 | INFO     | InsightEngine.agent:execute_search_tool:325 -   \u2705 情感分析完成
+2026-08-07 13:07:47.454 | INFO     | InsightEngine.agent:_reflection_loop:798 -     找到 2 个反思搜索结果
+      1. 干了一个多月暑假工发了1w，有点想换这个17pm了。想把这个当自己考研的奖励，最近每天晚上都在刷多多... (发布于: 2026-08-04T00:00:00)
+      2. 如果不打游戏的话，大家觉得iPhone 17 Pro能不能用8年[受虐滑稽]？#iPhone17# ... (发布于: 2026-08-06T00:00:00)
+2026-08-07 13:07:47.454 | DEBUG    | utils.forum_reader:get_latest_host_speech:25 - forum.log文件不存在
+2026-08-07 13:07:47.454 | INFO     | InsightEngine.nodes.summary_node:run:308 - 正在生成反思总结
+2026-08-07 13:08:38.594 | INFO     | InsightEngine.nodes.summary_node:process_output:349 - 清理后的输出: {
+  "updated_paragraph_latest_state": "检索到的讨论中包含标题为“我的苹果手机是外国人拿来暗杀我的”的内容 [S1]。有用户在社区提问如果不打游戏的话 iPhone 17 Pro 能不能用 8 年 [S2]。有用户记录了个人购机计划，称干了一个多月暑假工发了 1w，有点想换 17pm 了 [S3]。该用户表示想把收入当自己考研的奖励，最近每天晚上都在刷多多根本睡不着，在纠结是直接满足自己还是等 18 [S3]。"
+}
+2026-08-07 13:08:38.598 | INFO     | InsightEngine.nodes.summary_node:process_output:354 - JSON解析成功
+2026-08-07 13:08:38.602 | INFO     | InsightEngine.nodes.summary_node:run:326 - 成功生成反思总结
+2026-08-07 13:08:38.602 | INFO     | InsightEngine.nodes.summary_node:mutate_state:406 - 已更新段落 0 的反思总结
+2026-08-07 13:08:38.602 | INFO     | InsightEngine.agent:_reflection_loop:822 -     反思 1 完成
+2026-08-07 13:08:38.602 | INFO     | InsightEngine.agent:_process_paragraphs:526 - 段落处理完成 (50.0%)
+2026-08-07 13:08:38.602 | INFO     | InsightEngine.agent:_process_paragraphs:513 - 
+[步骤 2.2] 处理段落: 舆情热度与传播分析
+2026-08-07 13:08:38.602 | INFO     | InsightEngine.agent:_process_paragraphs:514 - --------------------------------------------------
+2026-08-07 13:08:38.602 | INFO     | InsightEngine.agent:_initial_search_and_summary:544 -   - 生成搜索查询...
+2026-08-07 13:08:38.602 | INFO     | InsightEngine.nodes.search_node:run:136 - 正在生成首次搜索查询

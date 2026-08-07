@@ -1,0 +1,13 @@
+WeiboMultilingualSentimentAnalyzer initialized but disabled: 缺少依赖: PyTorch / Transformers，情感分析已禁用。
+__CODEX_INSIGHT_START__
+{"_bettafish_progress": {"phase": "researching", "status_detail": "starting_research", "progress": 2}}
+{"_bettafish_progress": {"phase": "researching", "status_detail": "generating_report_structure", "progress": 5}}
+{"_bettafish_progress": {"phase": "researching", "status_detail": "report_structure_ready_2_paragraphs", "progress": 15}}
+{"_bettafish_progress": {"phase": "researching", "status_detail": "paragraph_1_initial_search_query", "progress": 15}}
+{"_bettafish_progress": {"phase": "researching", "status_detail": "paragraph_1_initial_search_running", "progress": 22}}
+{"_bettafish_progress": {"phase": "researching", "status_detail": "paragraph_1_initial_summary", "progress": 30}}
+{"_bettafish_progress": {"phase": "researching", "status_detail": "paragraph_1_initial_summary_done", "progress": 36}}
+{"_bettafish_progress": {"phase": "researching", "status_detail": "paragraph_1_reflection_1_query", "progress": 36}}
+{"_bettafish_progress": {"phase": "researching", "status_detail": "paragraph_1_reflection_1_search", "progress": 42}}
+{"_bettafish_progress": {"phase": "researching", "status_detail": "paragraph_1_reflection_1_done", "progress": 48}}
+{"_bettafish_progress": {"phase": "researching", "status_detail": "paragraph_2_initial_search_query", "progress": 50}}

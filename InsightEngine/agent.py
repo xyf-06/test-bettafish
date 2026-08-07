@@ -23,6 +23,9 @@ from .state import State
 from .tools import MediaCrawlerDB, DBResponse, keyword_optimizer, multilingual_sentiment_analyzer
 from .utils.config import settings, Settings
 from .utils import format_search_results_for_prompt
+from .utils.evidence_guard import EvidenceGuardError
+from .utils.query_planner import build_anchored_query_plan
+from .utils.topic_filter import filter_topic_relevant_results
 
 
 class DeepSearchAgent:
@@ -52,6 +55,8 @@ class DeepSearchAgent:
         
         # 状态
         self.state = State()
+        self._closed = False
+        self.last_report_path: Optional[str] = None
         
         # 确保输出目录存在
         os.makedirs(self.config.OUTPUT_DIR, exist_ok=True)
@@ -76,6 +81,39 @@ class DeepSearchAgent:
         self.first_summary_node = FirstSummaryNode(self.llm_client)
         self.reflection_summary_node = ReflectionSummaryNode(self.llm_client)
         self.report_formatting_node = ReportFormattingNode(self.llm_client)
+
+    def _emit_progress(
+        self,
+        progress: int,
+        status_detail: str,
+        phase: str = "researching",
+        report_path: Optional[str] = None,
+    ):
+        """Emit structured progress markers for the MCP wrapper."""
+        progress_payload = {
+            "_bettafish_progress": {
+                "phase": phase,
+                "status_detail": status_detail,
+                "progress": max(0, min(int(progress), 99)),
+            }
+        }
+        if report_path:
+            progress_payload["_bettafish_progress"]["report_path"] = report_path
+        progress_json = json.dumps(progress_payload, ensure_ascii=False)
+        progress_file = os.getenv("BETTAFISH_PROGRESS_FILE")
+        if progress_file:
+            try:
+                with open(progress_file, "w", encoding="utf-8") as f:
+                    f.write(json.dumps(progress_payload["_bettafish_progress"], ensure_ascii=False))
+            except OSError:
+                pass
+        print(progress_json, flush=True)
+
+    def _paragraph_progress(self, paragraph_index: int, stage_ratio: float) -> int:
+        """Map per-paragraph work into the front-half progress window."""
+        total = max(1, len(self.state.paragraphs))
+        normalized = max(0.0, min(float(stage_ratio), 1.0))
+        return int(15 + (((paragraph_index + normalized) / total) * 70))
     
     def _validate_date_format(self, date_str: str) -> bool:
         """
@@ -102,6 +140,30 @@ class DeepSearchAgent:
         except ValueError:
             return False
     
+
+    def _filter_search_response_by_topic(self, response: DBResponse, topic_anchor: str, generated_query: str) -> DBResponse:
+        """Keep only evidence matching the original user topic before downstream use."""
+        if not response or not getattr(response, "results", None):
+            return response
+
+        original_count = len(response.results)
+        filtered_results = filter_topic_relevant_results(
+            response.results,
+            topic_anchor,
+            generated_query=generated_query,
+        )
+        response.results = filtered_results
+        response.results_count = len(filtered_results)
+        if getattr(response, "parameters", None) is not None:
+            response.parameters["topic_anchor"] = topic_anchor
+            response.parameters["topic_filtered_count"] = original_count - len(filtered_results)
+        if original_count != len(filtered_results):
+            logger.warning(
+                f"  Topic filter: dropped {original_count - len(filtered_results)} "
+                f"off-topic search results for anchor '{topic_anchor}'"
+            )
+        return response
+
     def execute_search_tool(self, tool_name: str, query: str, **kwargs) -> DBResponse:
         """
         执行指定的数据库查询工具（集成关键词优化中间件和情感分析）
@@ -122,12 +184,14 @@ class DeepSearchAgent:
             DBResponse对象（可能包含情感分析结果）
         """
         logger.info(f"  → 执行数据库查询工具: {tool_name}")
+        topic_anchor = kwargs.get("topic_anchor") or getattr(getattr(self, "state", None), "query", "") or query
         
         # 对于热点内容搜索，不需要关键词优化（因为不需要query参数）
         if tool_name == "search_hot_content":
             time_period = kwargs.get("time_period", "week")
             limit = kwargs.get("limit", 100)
             response = self.search_agency.search_hot_content(time_period=time_period, limit=limit)
+            response = self._filter_search_response_by_topic(response, topic_anchor, query)
             
             # 检查是否需要进行情感分析
             enable_sentiment = kwargs.get("enable_sentiment", True)
@@ -166,12 +230,19 @@ class DeepSearchAgent:
         
         logger.info(f"  🔍 原始查询: '{query}'")
         logger.info(f"  ✨ 优化后关键词: {optimized_response.optimized_keywords}")
+        planned_keywords = build_anchored_query_plan(
+            query,
+            topic_anchor,
+            optimized_response.optimized_keywords,
+            max_queries=getattr(self.config, "MAX_ANCHORED_SEARCH_QUERIES", 12),
+        )
+        logger.info(f"  🧭 锚定执行查询: {planned_keywords}")
         
         # 使用优化后的关键词进行多次查询并整合结果
         all_results = []
         total_count = 0
         
-        for keyword in optimized_response.optimized_keywords:
+        for keyword in planned_keywords:
             logger.info(f"    查询关键词: '{keyword}'")
             
             try:
@@ -220,6 +291,11 @@ class DeepSearchAgent:
         
         # 去重和整合结果
         unique_results = self._deduplicate_results(all_results)
+        pre_filter_count = len(unique_results)
+        unique_results = filter_topic_relevant_results(unique_results, topic_anchor, generated_query=query)
+        filtered_count = pre_filter_count - len(unique_results)
+        if filtered_count:
+            logger.warning(f"  Topic filter: dropped {filtered_count} off-topic search results for anchor '{topic_anchor}'")
         logger.info(f"  总计找到 {total_count} 条结果，去重后 {len(unique_results)} 条")
         
         # 构建整合后的响应
@@ -227,8 +303,11 @@ class DeepSearchAgent:
             tool_name=f"{tool_name}_optimized",
             parameters={
                 "original_query": query,
-                "optimized_keywords": optimized_response.optimized_keywords,
+                "optimized_keywords": planned_keywords,
+                "raw_optimized_keywords": optimized_response.optimized_keywords,
                 "optimization_reasoning": optimized_response.reasoning,
+                "topic_anchor": topic_anchor,
+                "topic_filtered_count": filtered_count,
                 **kwargs
             },
             results=unique_results,
@@ -383,20 +462,25 @@ class DeepSearchAgent:
         logger.info(f"\n{'='*60}")
         logger.info(f"开始深度研究: {query}")
         logger.info(f"{'='*60}")
+        self._emit_progress(2, "starting_research")
         
         try:
             # Step 1: 生成报告结构
+            self._emit_progress(5, "generating_report_structure")
             self._generate_report_structure(query)
+            self._emit_progress(15, f"report_structure_ready_{len(self.state.paragraphs)}_paragraphs")
             
             # Step 2: 处理每个段落
             self._process_paragraphs()
             
             # Step 3: 生成最终报告
+            self._emit_progress(90, "generating_final_report", phase="finalizing")
             final_report = self._generate_final_report()
             
             # Step 4: 保存报告
             if save_report:
                 self._save_report(final_report)
+                self._emit_progress(98, "report_saved", phase="finalizing")
 
             logger.info("深度研究完成！")
             
@@ -419,7 +503,7 @@ class DeepSearchAgent:
         _message = f"报告结构已生成，共 {len(self.state.paragraphs)} 个段落:"
         for i, paragraph in enumerate(self.state.paragraphs, 1):
             _message += f"\n  {i}. {paragraph.title}"
-        logger.info(_message)
+            logger.info(_message)
     
     def _process_paragraphs(self):
         """处理所有段落"""
@@ -444,9 +528,14 @@ class DeepSearchAgent:
     def _initial_search_and_summary(self, paragraph_index: int):
         """执行初始搜索和总结"""
         paragraph = self.state.paragraphs[paragraph_index]
+        self._emit_progress(
+            self._paragraph_progress(paragraph_index, 0.0),
+            f"paragraph_{paragraph_index + 1}_initial_search_query"
+        )
         
         # 准备搜索输入
         search_input = {
+            "query": self.state.query,
             "title": paragraph.title,
             "content": paragraph.content
         }
@@ -464,9 +553,14 @@ class DeepSearchAgent:
         
         # 执行搜索
         logger.info("  - 执行数据库查询...")
+        self._emit_progress(
+            self._paragraph_progress(paragraph_index, 0.2),
+            f"paragraph_{paragraph_index + 1}_initial_search_running"
+        )
         
         # 处理特殊参数
         search_kwargs = {}
+        search_kwargs["topic_anchor"] = self.state.query
         
         # 处理需要日期的工具
         if search_tool in ["search_topic_by_date", "search_topic_on_platform"]:
@@ -554,13 +648,18 @@ class DeepSearchAgent:
         
         # 生成初始总结
         logger.info("  - 生成初始总结...")
+        self._emit_progress(
+            self._paragraph_progress(paragraph_index, 0.45),
+            f"paragraph_{paragraph_index + 1}_initial_summary"
+        )
         summary_input = {
             "title": paragraph.title,
             "content": paragraph.content,
             "search_query": search_query,
             "search_results": format_search_results_for_prompt(
                 search_results, self.config.MAX_CONTENT_LENGTH
-            )
+            ),
+            "evidence_sources": search_results
         }
         
         # 更新状态
@@ -569,16 +668,29 @@ class DeepSearchAgent:
         )
         
         logger.info("  - 初始总结完成")
+        self._emit_progress(
+            self._paragraph_progress(paragraph_index, 0.6),
+            f"paragraph_{paragraph_index + 1}_initial_summary_done"
+        )
     
     def _reflection_loop(self, paragraph_index: int):
         """执行反思循环"""
         paragraph = self.state.paragraphs[paragraph_index]
+        total_reflections = max(1, self.config.MAX_REFLECTIONS)
         
         for reflection_i in range(self.config.MAX_REFLECTIONS):
             logger.info(f"  - 反思 {reflection_i + 1}/{self.config.MAX_REFLECTIONS}...")
+            reflection_start = 0.6 + ((reflection_i / total_reflections) * 0.35)
+            reflection_mid = 0.6 + (((reflection_i + 0.5) / total_reflections) * 0.35)
+            reflection_end = 0.6 + (((reflection_i + 1.0) / total_reflections) * 0.35)
+            self._emit_progress(
+                self._paragraph_progress(paragraph_index, reflection_start),
+                f"paragraph_{paragraph_index + 1}_reflection_{reflection_i + 1}_query"
+            )
             
             # 准备反思输入
             reflection_input = {
+                "query": self.state.query,
                 "title": paragraph.title,
                 "content": paragraph.content,
                 "paragraph_latest_state": paragraph.research.latest_summary
@@ -597,6 +709,11 @@ class DeepSearchAgent:
             # 执行反思搜索
             # 处理特殊参数
             search_kwargs = {}
+            search_kwargs["topic_anchor"] = self.state.query
+            self._emit_progress(
+                self._paragraph_progress(paragraph_index, reflection_mid),
+                f"paragraph_{paragraph_index + 1}_reflection_{reflection_i + 1}_search"
+            )
             
             # 处理需要日期的工具
             if search_tool in ["search_topic_by_date", "search_topic_on_platform"]:
@@ -693,7 +810,8 @@ class DeepSearchAgent:
                 "search_results": format_search_results_for_prompt(
                     search_results, self.config.MAX_CONTENT_LENGTH
                 ),
-                "paragraph_latest_state": paragraph.research.latest_summary
+                "paragraph_latest_state": paragraph.research.latest_summary,
+                "evidence_sources": [search.to_dict() for search in paragraph.research.search_history]
             }
             
             # 更新状态
@@ -702,6 +820,10 @@ class DeepSearchAgent:
             )
             
             logger.info(f"    反思 {reflection_i + 1} 完成")
+            self._emit_progress(
+                self._paragraph_progress(paragraph_index, reflection_end),
+                f"paragraph_{paragraph_index + 1}_reflection_{reflection_i + 1}_done"
+            )
     
     def _generate_final_report(self) -> str:
         """生成最终报告"""
@@ -710,16 +832,23 @@ class DeepSearchAgent:
         # 准备报告数据
         report_data = []
         for paragraph in self.state.paragraphs:
+            content = paragraph.research.latest_summary
+            
             report_data.append({
                 "title": paragraph.title,
-                "paragraph_latest_state": paragraph.research.latest_summary
+                "paragraph_latest_state": content,
+                "evidence_sources": [search.to_dict() for search in paragraph.research.search_history],
+                "topic_anchor": self.state.query
             })
         
         # 格式化报告
         try:
             final_report = self.report_formatting_node.run(report_data)
+        except EvidenceGuardError:
+            logger.exception("最终报告存在未绑定 search_history 原始证据的内容，已禁止写入")
+            raise
         except Exception as e:
-            logger.exception(f"LLM格式化失败，使用备用方法: {str(e)}")
+            logger.exception(f"报告格式化失败，使用备用方法: {str(e)}")
             final_report = self.report_formatting_node.format_report_manually(
                 report_data, self.state.report_title
             )
@@ -744,8 +873,11 @@ class DeepSearchAgent:
         # 保存报告
         with open(filepath, 'w', encoding='utf-8') as f:
             f.write(report_content)
-        
+
+        self.last_report_path = os.path.relpath(filepath, os.getcwd()).replace("\\", "/")
+         
         logger.info(f"报告已保存到: {filepath}")
+        self._emit_progress(98, "report_saved", phase="finalizing", report_path=self.last_report_path)
         
         # 保存状态（如果配置允许）
         if self.config.SAVE_INTERMEDIATE_STATES:
@@ -753,6 +885,27 @@ class DeepSearchAgent:
             state_filepath = os.path.join(self.config.OUTPUT_DIR, state_filename)
             self.state.save_to_file(state_filepath)
             logger.info(f"状态已保存到: {state_filepath}")
+
+    def close(self):
+        """Best-effort cleanup so the hosting process can exit promptly."""
+        if self._closed:
+            return
+
+        self._closed = True
+
+        close_llm = getattr(self.llm_client, "close", None)
+        if callable(close_llm):
+            try:
+                close_llm()
+            except Exception as e:
+                logger.exception(f"关闭LLM客户端时发生错误: {e}")
+
+        close_search = getattr(self.search_agency, "close", None)
+        if callable(close_search):
+            try:
+                close_search()
+            except Exception as e:
+                logger.exception(f"关闭搜索工具时发生错误: {e}")
     
     def get_progress_summary(self) -> Dict[str, Any]:
         """获取进度摘要"""

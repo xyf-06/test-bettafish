@@ -71,7 +71,7 @@ class DeepSearchAgent:
         self.first_summary_node = FirstSummaryNode(self.llm_client)
         self.reflection_summary_node = ReflectionSummaryNode(self.llm_client)
         self.report_formatting_node = ReportFormattingNode(self.llm_client)
-    
+
     def _validate_date_format(self, date_str: str) -> bool:
         """
         验证日期格式是否为YYYY-MM-DD
@@ -220,6 +220,7 @@ class DeepSearchAgent:
         
         # 准备搜索输入
         search_input = {
+            "query": self.state.query,
             "title": paragraph.title,
             "content": paragraph.content
         }
@@ -289,6 +290,7 @@ class DeepSearchAgent:
         # 生成初始总结
         logger.info("  - 生成初始总结...")
         summary_input = {
+            "query": self.state.query,
             "title": paragraph.title,
             "content": paragraph.content,
             "search_query": search_query,
@@ -313,6 +315,7 @@ class DeepSearchAgent:
             
             # 准备反思输入
             reflection_input = {
+                "query": self.state.query,
                 "title": paragraph.title,
                 "content": paragraph.content,
                 "paragraph_latest_state": paragraph.research.latest_summary
@@ -379,6 +382,7 @@ class DeepSearchAgent:
             
             # 生成反思总结
             reflection_summary_input = {
+                "query": self.state.query,
                 "title": paragraph.title,
                 "content": paragraph.content,
                 "search_query": search_query,
@@ -403,6 +407,7 @@ class DeepSearchAgent:
         report_data = []
         for paragraph in self.state.paragraphs:
             report_data.append({
+                "query": self.state.query,
                 "title": paragraph.title,
                 "paragraph_latest_state": paragraph.research.latest_summary
             })

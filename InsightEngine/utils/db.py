@@ -19,6 +19,7 @@ from InsightEngine.utils.config import settings
 __all__ = [
     "get_async_engine",
     "fetch_all",
+    "dispose_async_engine",
 ]
 
 
@@ -58,6 +59,14 @@ def get_async_engine() -> AsyncEngine:
     return _engine
 
 
+async def dispose_async_engine() -> None:
+    """Release the module-level async engine and its pooled connections."""
+    global _engine
+    if _engine is not None:
+        await _engine.dispose()
+        _engine = None
+
+
 async def fetch_all(query: str, params: Optional[Union[Iterable[Any], Dict[str, Any]]] = None) -> List[Dict[str, Any]]:
     """
     执行只读查询并返回字典列表。
@@ -68,5 +77,3 @@ async def fetch_all(query: str, params: Optional[Union[Iterable[Any], Dict[str, 
         rows = result.mappings().all()
         # 将 RowMapping 转换为普通字典
         return [dict(row) for row in rows]
-
-

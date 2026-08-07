@@ -8,10 +8,12 @@ from typing import List, Dict, Any
 from loguru import logger
 
 from .base_node import BaseNode
-from ..prompts import SYSTEM_PROMPT_REPORT_FORMATTING
-from ..utils.text_processing import (
-    remove_reasoning_from_output,
-    clean_markdown_tags
+from ..utils.topic_filter import filter_topic_relevant_sources
+from ..utils.evidence_guard import (
+    append_evidence_sources,
+    build_evidence_pack,
+    EvidenceGuardError,
+    enforce_grounded_text,
 )
 
 
@@ -47,9 +49,27 @@ class ReportFormattingNode(BaseNode):
             )
         return False
     
+    def _create_paragraph_summary(self, paragraph_data: Dict[str, str]) -> Dict[str, str]:
+        """
+        为段落创建摘要，限制内容长度
+        
+        Args:
+            paragraph_data: 段落数据
+            
+        Returns:
+            摘要后的段落数据
+        """
+        title = paragraph_data.get("title", "")
+        content = paragraph_data.get("paragraph_latest_state", "")
+        return {
+            "title": title,
+            "paragraph_latest_state": content,
+            "evidence_sources": paragraph_data.get("evidence_sources", []),
+        }
+    
     def run(self, input_data: Any, **kwargs) -> str:
         """
-        调用LLM生成Markdown格式报告
+        Deterministically format Markdown report after enforcing evidence grounding.
         
         Args:
             input_data: 包含所有段落信息的列表
@@ -62,58 +82,35 @@ class ReportFormattingNode(BaseNode):
             if not self.validate_input(input_data):
                 raise ValueError("输入数据格式错误，需要包含title和paragraph_latest_state的列表")
             
-            # 准备输入数据
+            # 解析输入数据
             if isinstance(input_data, str):
-                message = input_data
+                paragraphs_data = json.loads(input_data)
             else:
-                message = json.dumps(input_data, ensure_ascii=False)
+                paragraphs_data = input_data
+
+            grounded_paragraphs = []
+            for paragraph in paragraphs_data:
+                evidence_sources = paragraph.get("evidence_sources") or []
+                topic_anchor = paragraph.get("topic_anchor") or paragraph.get("query") or ""
+                if topic_anchor:
+                    evidence_sources = filter_topic_relevant_sources(evidence_sources, topic_anchor)
+                paragraph_evidence = build_evidence_pack(evidence_sources)
+                content = enforce_grounded_text(
+                    paragraph.get("paragraph_latest_state", ""),
+                    paragraph_evidence,
+                )
+                content = append_evidence_sources(content, paragraph_evidence)
+                grounded_paragraphs.append({
+                    "title": paragraph.get("title", ""),
+                    "paragraph_latest_state": content,
+                })
+            return self.format_report_manually(grounded_paragraphs)
             
-            logger.info("正在格式化最终报告")
-            
-            # 调用LLM（流式，安全拼接UTF-8）
-            response = self.llm_client.stream_invoke_to_string(
-                SYSTEM_PROMPT_REPORT_FORMATTING,
-                message,
-            )
-            
-            # 处理响应
-            processed_response = self.process_output(response)
-            
-            logger.info("成功生成格式化报告")
-            return processed_response
-            
+        except EvidenceGuardError:
+            raise
         except Exception as e:
             logger.exception(f"报告格式化失败: {str(e)}")
             raise e
-    
-    def process_output(self, output: str) -> str:
-        """
-        处理LLM输出，清理Markdown格式
-        
-        Args:
-            output: LLM原始输出
-            
-        Returns:
-            清理后的Markdown报告
-        """
-        try:
-            # 清理响应文本
-            cleaned_output = remove_reasoning_from_output(output)
-            cleaned_output = clean_markdown_tags(cleaned_output)
-            
-            # 确保报告有基本结构
-            if not cleaned_output.strip():
-                return "# 报告生成失败\n\n无法生成有效的报告内容。"
-            
-            # 如果没有标题，添加一个默认标题
-            if not cleaned_output.strip().startswith('#'):
-                cleaned_output = "# 深度研究报告\n\n" + cleaned_output
-            
-            return cleaned_output.strip()
-            
-        except Exception as e:
-            logger.exception(f"处理输出失败: {str(e)}")
-            return "# 报告处理失败\n\n报告格式化过程中发生错误。"
     
     def format_report_manually(self, paragraphs_data: List[Dict[str, str]], 
                              report_title: str = "深度研究报告") -> str:
@@ -153,18 +150,8 @@ class ReportFormattingNode(BaseNode):
                         ""
                     ])
             
-            # 添加结论
-            if len(paragraphs_data) > 1:
-                report_lines.extend([
-                    "## 结论",
-                    "",
-                    "本报告通过深度搜索和研究，对相关主题进行了全面分析。"
-                    "以上各个方面的内容为理解该主题提供了重要参考。",
-                    ""
-                ])
-            
             return "\n".join(report_lines)
             
         except Exception as e:
             logger.exception(f"手动格式化失败: {str(e)}")
-            return "# 报告生成失败\n\n无法完成报告格式化。"
+            raise

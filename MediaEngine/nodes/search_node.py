@@ -123,6 +123,9 @@ class FirstSearchNode(BaseNode):
             # 验证和清理结果
             search_query = result.get("search_query", "")
             reasoning = result.get("reasoning", "")
+            search_tool = result.get("search_tool", "comprehensive_search")
+            start_date = result.get("start_date", "")
+            end_date = result.get("end_date", "")
             
             if not search_query:
                 logger.warning("未找到搜索查询，使用默认查询")
@@ -130,7 +133,10 @@ class FirstSearchNode(BaseNode):
             
             return {
                 "search_query": search_query,
-                "reasoning": reasoning
+                "reasoning": reasoning,
+                "search_tool": search_tool,
+                "start_date": start_date,
+                "end_date": end_date,
             }
             
         except Exception as e:
@@ -147,7 +153,10 @@ class FirstSearchNode(BaseNode):
         """
         return {
             "search_query": "相关主题研究",
-            "reasoning": "由于解析失败，使用默认搜索查询"
+            "reasoning": "由于解析失败，使用默认搜索查询",
+            "search_tool": "comprehensive_search",
+            "start_date": "",
+            "end_date": "",
         }
 
 
@@ -258,6 +267,9 @@ class ReflectionNode(BaseNode):
             # 验证和清理结果
             search_query = result.get("search_query", "")
             reasoning = result.get("reasoning", "")
+            search_tool = result.get("search_tool", "comprehensive_search")
+            start_date = result.get("start_date", "")
+            end_date = result.get("end_date", "")
             
             if not search_query:
                 logger.warning("未找到搜索查询，使用默认查询")
@@ -265,7 +277,10 @@ class ReflectionNode(BaseNode):
             
             return {
                 "search_query": search_query,
-                "reasoning": reasoning
+                "reasoning": reasoning,
+                "search_tool": search_tool,
+                "start_date": start_date,
+                "end_date": end_date,
             }
             
         except Exception as e:
@@ -282,5 +297,8 @@ class ReflectionNode(BaseNode):
         """
         return {
             "search_query": "深度研究补充信息",
-            "reasoning": "由于解析失败，使用默认反思搜索查询"
+            "reasoning": "由于解析失败，使用默认反思搜索查询",
+            "search_tool": "comprehensive_search",
+            "start_date": "",
+            "end_date": "",
         }

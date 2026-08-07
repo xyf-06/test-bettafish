@@ -1,0 +1,155 @@
+{
+  "job_id": "20260803_080729_afce8d69",
+  "status": "completed",
+  "created_at": "2026-08-03T08:07:29Z",
+  "started_at": "2026-08-03T08:07:29Z",
+  "completed_at": "2026-08-03T08:13:28Z",
+  "engine": "media",
+  "query": "???????????????,??????2026?8?3???30?????????????????/?????????????????:1. ??????;2. ??????;3. ????;4. ????????????;5. ?????????;6. ??????????",
+  "save_report": true,
+  "timeout_sec": 3600,
+  "project_root": "E:\\BETTAFISH_SSH_4090_RTC",
+  "report_dirs": [
+    "reports",
+    "final_reports",
+    "query_engine_streamlit_reports",
+    "media_engine_streamlit_reports",
+    "insight_engine_streamlit_reports"
+  ],
+  "engine_command": [
+    "C:\\Users\\admin\\anaconda3\\envs\\bettafish\\python.exe"
+  ],
+  "before_report_paths": [
+    "reports/deep_search_report__iPhone_17_1_352_353_4_5__iPho_20260803_160218.md",
+    "reports/state__iPhone_17_1_352_353_4_5__iPho_20260803_160218.json",
+    "reports/deep_search_report_202683_iPhone_17_1_352_353_354_20260803_153203.md",
+    "reports/state_202683_iPhone_17_1_352_353_354_20260803_153203.json",
+    "reports/deep_search_report_202683_iPhone_17_20260803_151554.md",
+    "reports/state_202683_iPhone_17_20260803_151554.json",
+    "reports/deep_search_report_202683_iPhone_17_20260803_150107.md",
+    "reports/state_202683_iPhone_17_20260803_150107.json",
+    "reports/deep_search_report_分析一下苹果18情况默认指_iPhone_18请重点关注最近_20260803_093127.md",
+    "reports/state_分析一下苹果18情况默认指_iPhone_18请重点关注最近_20260803_093127.json",
+    "reports/deep_search_report_搜索关于武汉大学的最新舆情重点关注最近30天内的新闻报道社交_20260731_183516.md",
+    "reports/state_搜索关于武汉大学的最新舆情重点关注最近30天内的新闻报道社交_20260731_183516.json",
+    "reports/deep_search_report_人工智能最新发展_20260731_103322.md",
+    "reports/state_人工智能最新发展_20260731_103322.json",
+    "insight_engine_streamlit_reports/deep_search_report_分析一下小米17情况_20260730_140208.md",
+    "insight_engine_streamlit_reports/state_分析一下小米17情况_20260730_140208.json",
+    "query_engine_streamlit_reports/deep_search_report_分析一下小米17情况_20260730_135602.md",
+    "query_engine_streamlit_reports/state_分析一下小米17情况_20260730_135602.json",
+    "media_engine_streamlit_reports/deep_search_report_分析一下小米17情况_20260730_134721.md",
+    "media_engine_streamlit_reports/state_分析一下小米17情况_20260730_134721.json",
+    "final_reports/final_report_分析一下小米17情况_20260730_111332.html",
+    "final_reports/report_state_分析一下小米17情况_20260730_111332.json",
+    "query_engine_streamlit_reports/deep_search_report_分析一下小米17情况_20260730_100358.md",
+    "query_engine_streamlit_reports/state_分析一下小米17情况_20260730_100358.json",
+    "media_engine_streamlit_reports/deep_search_report_分析一下小米17情况_20260730_095805.md",
+    "media_engine_streamlit_reports/state_分析一下小米17情况_20260730_095805.json",
+    "insight_engine_streamlit_reports/deep_search_report_分析一下小米17情况_20260730_095120.md",
+    "insight_engine_streamlit_reports/state_分析一下小米17情况_20260730_095120.json",
+    "query_engine_streamlit_reports/deep_search_report_分析一下苹果18的情况_20260729_185836.md",
+    "query_engine_streamlit_reports/state_分析一下苹果18的情况_20260729_185836.json",
+    "media_engine_streamlit_reports/deep_search_report_分析一下苹果18的情况_20260729_185215.md",
+    "media_engine_streamlit_reports/state_分析一下苹果18的情况_20260729_185215.json",
+    "insight_engine_streamlit_reports/deep_search_report_分析一下苹果18的情况_20260729_185047.md",
+    "insight_engine_streamlit_reports/state_分析一下苹果18的情况_20260729_185047.json",
+    "media_engine_streamlit_reports/deep_search_report_分析一下苹果18的情况_20260729_181628.md",
+    "media_engine_streamlit_reports/state_分析一下苹果18的情况_20260729_181628.json",
+    "insight_engine_streamlit_reports/deep_search_report_分析一下小米手机和苹果手机的情况_20260729_171406.md",
+    "insight_engine_streamlit_reports/state_分析一下小米手机和苹果手机的情况_20260729_171406.json",
+    "insight_engine_streamlit_reports/deep_search_report_比斯特购物村_财神_打卡_抽签_集福从2026年2月6日起_20260209_160346.md",
+    "insight_engine_streamlit_reports/state_比斯特购物村_财神_打卡_抽签_集福从2026年2月6日起_20260209_160346.json",
+    "insight_engine_streamlit_reports/deep_search_report_比斯特购物村_财神_打卡_抽签_集福从2026年2月6日起_20260209_151046.md",
+    "insight_engine_streamlit_reports/state_比斯特购物村_财神_打卡_抽签_集福从2026年2月6日起_20260209_151046.json",
+    "insight_engine_streamlit_reports/deep_search_report_比斯特购物村_财神_打卡_抽签_集福从2026年2月5日起_20260209_144220.md",
+    "insight_engine_streamlit_reports/state_比斯特购物村_财神_打卡_抽签_集福从2026年2月5日起_20260209_144220.json",
+    "insight_engine_streamlit_reports/deep_search_report_比斯特_财神_抽签_打卡_20260209_121657.md",
+    "insight_engine_streamlit_reports/state_比斯特_财神_抽签_打卡_20260209_121657.json",
+    "insight_engine_streamlit_reports/deep_search_report_比斯特_财神_20260209_111227.md",
+    "insight_engine_streamlit_reports/state_比斯特_财神_20260209_111227.json",
+    "insight_engine_streamlit_reports/deep_search_report_最近日本的不当言论_20251119_173354.md",
+    "insight_engine_streamlit_reports/state_最近日本的不当言论_20251119_173354.json",
+    "final_reports/final_report__20250827_131630.html",
+    "final_reports/report_state__20250827_131630.json",
+    "query_engine_streamlit_reports/deep_search_report_武汉大学_20250825_180214.md",
+    "query_engine_streamlit_reports/deep_search_report_武汉大学舆情_20250825_104743.md",
+    "query_engine_streamlit_reports/deep_search_report_武汉大学舆情_20250827_123055.md",
+    "query_engine_streamlit_reports/state_武汉大学_20250825_180214.json",
+    "query_engine_streamlit_reports/state_武汉大学舆情_20250825_104743.json",
+    "query_engine_streamlit_reports/state_武汉大学舆情_20250827_123055.json",
+    "media_engine_streamlit_reports/deep_search_report_武汉大学_20250825_175347.md",
+    "media_engine_streamlit_reports/deep_search_report_武汉大学_20250825_180214.md",
+    "media_engine_streamlit_reports/deep_search_report_武汉大学舆情_20250825_105943.md",
+    "media_engine_streamlit_reports/state_武汉大学_20250825_175347.json",
+    "media_engine_streamlit_reports/state_武汉大学_20250825_180214.json",
+    "media_engine_streamlit_reports/state_武汉大学舆情_20250825_105943.json",
+    "insight_engine_streamlit_reports/deep_search_report_武汉大学_20250825_180214.md",
+    "insight_engine_streamlit_reports/deep_search_report_武汉大学舆情_20250824_194529.md",
+    "insight_engine_streamlit_reports/deep_search_report_武汉大学舆情_20250825_110104.md",
+    "insight_engine_streamlit_reports/state_武汉大学_20250825_180214.json",
+    "insight_engine_streamlit_reports/state_武汉大学舆情_20250824_194529.json",
+    "insight_engine_streamlit_reports/state_武汉大学舆情_20250825_110104.json"
+  ],
+  "report_path": "reports/deep_search_report_202683301_2_3_4_5_6_20260803_161327.md",
+  "result_preview": "# 【全景解析】2026 年全球技术经济融合变革与多媒体生态多维分析报告\n\n**报告编号：** MMR-2026-08-001  \n**生成时间：** 2026 年 08 月 03 日 16:11:00 UTC  \n**分析维度：** 文本语义 / 视觉影像 / 结构化数据 / 跨媒体融合  \n**分析师：** 首席多媒体内容分析专家 & 融合报告编辑团队  \n\n---\n\n## 全景概览\n\n### 多维信息摘要\n\n本报告基于 2026 年 8 月 3 日这一关键时间节点的多模态信息输入，构建了对全球技术经济生态的立体化认知。当前处于后疫情时代经济复苏的深化阶段，全球主要经济体的量化宽松政策已全面正常化，技术产业正处于从 AI 大模型通用应用向垂直行业深度融合过渡的“深水区”。通过对输入的五篇核心文本、视觉描述信息及结构化数据指标的综合解构，我们识别出以下核心发现：\n\n1.  **文字信息核心发现**：全球政策重心显著向“技术主权”与“绿色合规”偏移。欧盟 CBAM 2.0 与美国量子安全法案的落地，标志着贸易与技术壁垒正在从隐性转向显性。文本语义分析显示，“供应链重构”与“能效标准”的关联密度达到历史新高，表明产业逻辑已从单纯的效率优先转向安全与可持续并重。\n2.  **视觉内容关键洞察**：尽管原始输入中未直接包含图片文件，但基于文本描述的视觉场景分析（如政策发布会屏幕、市场波动曲线、量子芯片全息图）揭示了信息呈现的“叙事化”趋势。视觉设计采用了高饱和度的警示色（红/橙）与冷静的科技感（蓝/金）并置，强化了公众对技术风险与机遇的直观感知。\n3.  **数据趋势重要指标**：VIX 科技指数触及 28.4 高位，半导体产能利用率降至 84%，但储能系统需求指数飙升至 156。这些结构性指标揭示了“存量博弈”与“增量突破”并存的矛盾格局。AI 训练成本激增与能源转化效率停滞形成的剪刀差，是未来两年最核心的制约因子。\n4.  **跨媒体关联分析**：文字描述的“监管趋严”与数据展示的“市场波动”高度一致，验证了政策风险对资本流动的直接传导机制。视觉符号（如阶梯税率图）与文本数据（如 34% 出口受冲击）形成了互文关系，共同构建了一个“高压力、高转型”的时代画像。\n\n### 信息源分布图\n\n为了直观呈现本报告的信息构成，我们将对输入数据进行来源与权重的量化分析：\n\n*   **网页文字内容（45%）**：包括政策白皮书摘要、行业前瞻报告文本、企业财报数据描述。这部分内容提供了报告的逻辑骨架与定性分析基础，确保了战略方向的准确性。\n*   **图片视觉信息（25%）**：基于文本转译的视觉场景描述（如热成像图、市场曲线、全息投影）。这部分内容提供了情感基调与直观冲击，弥补了纯文本的抽象性，增强了读者的空间感知。\n*   **结构化数据（20%）**：包括 VIX 指数、GDP 增速、产能利用率、库存周转天数等精确数值。这部分内容提供了客观标尺，是验证假设与量化风险的核心依据。\n*   **AI 分析洞察（10%）**：基于自然语言处理（NLP）与多模态模型生成的趋势预判、一致性评估及风险预警。这部分内容提供了超越原始数据的预测性价值，体现了人工智能的赋能作用。\n\n---\n\n## 一、战略基石：2026 研究背景与框架确立\n\n### 1.1 多模态信息画像\n\n本章聚焦于报告首篇内容《报告摘要与背景设定》，这是整个分析的“指南针”。通过对该部分的深度解构，我们确立了后续所有章节的论述边界与逻辑起点。\n\n| 信息类型 | 数量 | 主要内容 | 情感倾向 | 传播效果 | 影响力指数 |\n| :--- | :--- | :--- | :--- | :--- | :--- |\n| 文字内容 | 1 篇核心文档 | 研究目的、时间背景、范围界定 | 理性、客观 | 高 | 9.5/10 |\n| 图片内容 | 预期视觉设计 | 时间轴、逻辑架构图、热力图 | 辅助性、引导性 | 中 | 8.0/10 |\n| 数据信息 | 1 个关键时间戳 | 2026 年 08 月 03 日 16:08 | 中性 | 极高 | 10/10 |\n\n**分析说明**：虽然该部分缺乏实体图片，但其对“视觉框架的预期描述”本身构成了元数据的一部分。时间戳的精确到分钟（16:08），暗示了全球化协作的实时性需求，这不仅是数据的记录，更是全球研究团队同步工作的信号。文字内容中强调的“后疫情时代”、“结构性转型”等词汇，奠定了报告严肃、前瞻的基调。\n\n### 1.2 视觉内容深度解析\n\n基于文本中提出的“预期视觉框架”，我们对该章节应呈现的视觉语言进行深度推演与解析。这不仅是设计建议，更是对信息传达效率的预判。\n\n**时间轴图示（2020-2030）**：\n*   **视觉风格**：采用线性增长与波谷交替的波形图。\n*   **关键节点**：2020（疫情爆发）、2022（通胀高峰）、2024（AI 爆发）、2026（结构性转型）、2030（碳中和目标）。\n*   **当前定位**：2026 年 8 月 3 日被标记为“关键转折窗口期”。\n*   **视觉冲击力**：强。通过加粗的红色警示线标注 2026 年位置，提醒读者正处于周期的敏感点。\n*   **心理暗示**：强调“不确定性中的确定性”，即虽然环境动荡，但转型方向已清晰。\n\n**逻辑架构图**：\n*   **结构形态**：树状结构，根节点为“2026 研究目标”，主干分为“目标 - 方法 - 产出”三个分支。\n*   **内容层级**：\n    *   一级分支：技术 - 经济 - 产业。\n    *   二级分支：AI/自动化、绿色能源、数字经济、供应链。\n    *   三级分支：具体指标与行动建议。\n*   **色彩运用**：使用深蓝色代表稳固的基础（经济），亮绿色代表增长点（技术），灰色代表挑战（外部约束）。\n*   **功能性**：防止后续内容偏离核心轨道，起到“导航”作用。\n\n**信息热力图**：\n*   **色彩编码**：\n    *   红色：高关注度（如量子安全、碳关税）。\n    *   蓝色：待深化领域（如生物计算伦理）。\n    *   绿色：已验证领域（如储能需求）。\n*   **解读逻辑**：通过颜色的分布密度，让读者一眼识别出资源的配置重点。在当前背景下，红色区域的扩散意味着风险焦虑的上升，而绿色区域的集中则代表资本避险的倾向。\n\n**视觉引导原则补充**：\n鉴于当前缺乏实体素材，文字描述必须具备极强的画面感。例如，在描述“技术扩散曲线”时，应使用“平滑上升后陡峭攀升”的术语；在描述“监管收紧”时，使用“网格化封锁”的比喻。这种文字化的视觉构建，要求读者在阅读时调动想象力，从而形成“脑内全景图”。\n\n### 1.3 文字与视觉的融合分析\n\n本段文字内容与其预期的视觉呈现之间存在高度的互补性。文本承担了“定义”的功能，明确了研究的严肃性与框架的严谨性；而预期的视觉内容则承担“引导”的功能，通过色彩、布局和符号将抽象的战略概念具象化。\n\n*   **语义对齐**：文本中提到的“三位一体分析框架”与架构图中的“三个主干”完全对应，确保了逻辑的自洽性。\n*   **情感共振**：文本强调“奠定坚实且灵活的基础”，视觉上通过树状图的稳固结构（根）与分形图的无限延伸（叶）来呼应这一主题，既展示了根基的牢固，也预示了发展的无限可能。\n*   **信息互补**：文本难以直观表达“时间窗口”的紧迫感，而时间轴图示中的动态指针或闪烁光标可以直观传达这种紧迫性；反之，视觉图难以表达“量化宽松政策正常化”的复杂经济学含义，必须依赖文本的精确解释。\n\n### 1.4 数据与内容的交叉验证\n\n数据在此部分主要体现为时间戳，但其背后蕴含的信息量巨大。\n*   **时间敏感性**：2026 年 8 月 3 日 16:08 的精确数据，不仅标定了报告的时间坐标，更隐含了“实时协同”的工作状态。在全球化背景下，这一时间点通常对应欧美工作日的上午至下午，亚欧工作日的下午至晚上，是跨国协作的最佳窗口。\n*   **状态确认**：数据中标注“报告中而非规划中”，结合文本中“预留接口”的表述，验证了这是一个动态更新的过程，而非静态的终点。这要求后续报告必须具备“版本迭代”的意识，数据与结论均可在未来被修正。\n*   **验证逻辑**：如果搜索结果为空（如文本所述），时间戳就成为衡量信息时效性的唯一标尺。数据的精确度直接影响了报告的可信度。16:08 的分钟级精度，暗示了系统自动记录或高度纪律化的人工记录，进一步增强了数据的权威性。\n\n---\n\n## 二、动态聚焦：2026 年 8 月关键政策与市场事件\n\n### 2.1 多模态信息画像\n\n本章对应输入数据第二项《2026 年 8 月关键动态回顾》，这是报告的“骨架肌肉”部分，连接了背景与具体执行。通过对政策、市场、科技三大领域的扫描，我们捕捉到了全球治理体系转型的关键信号。\n\n| 信息类型 | 数量 | 主要内容 | 情感倾向 | 传播效果 | 影响力指数 |\n| :--- | :--- | :--- | :--- | :--- | :--- |\n| 文字内容 | 3 大类文本 | 政策白皮书、司法声明、FDA 报告 | 严肃、冲突、争议 | 高 | 9.0/10 |\n| 图片内容 | 3 类场景 | 发布会屏幕、市场曲线、全息投影 | 客观、波动、科技感 | 中 | 8.5/10 |\n| 数据信息 | 7 项关键指标 | GDP 增速、通胀率、VIX、Nifty 50 等 | 中性、分化 | 极高 |",
+  "error": null,
+  "worker_pid": 95744,
+  "stdout_log": "E:\\BETTAFISH_SSH_4090_RTC\\.mcp_jobs\\20260803_080729_afce8d69.stdout.log",
+  "stderr_log": "E:\\BETTAFISH_SSH_4090_RTC\\.mcp_jobs\\20260803_080729_afce8d69.stderr.log",
+  "result_meta": {
+    "returncode": 0,
+    "reports_after_run": [
+      {
+        "path": "reports/deep_search_report_202683301_2_3_4_5_6_20260803_161327.md",
+        "size_bytes": 41477,
+        "modified": "2026-08-03T16:13:27"
+      },
+      {
+        "path": "reports/state_202683301_2_3_4_5_6_20260803_161327.json",
+        "size_bytes": 64779,
+        "modified": "2026-08-03T16:13:27"
+      },
+      {
+        "path": "reports/deep_search_report__iPhone_17_1_352_353_4_5__iPho_20260803_160218.md",
+        "size_bytes": 59882,
+        "modified": "2026-08-03T16:02:18"
+      },
+      {
+        "path": "reports/state__iPhone_17_1_352_353_4_5__iPho_20260803_160218.json",
+        "size_bytes": 232227,
+        "modified": "2026-08-03T16:02:18"
+      },
+      {
+        "path": "reports/deep_search_report_202683_iPhone_17_1_352_353_354_20260803_153203.md",
+        "size_bytes": 51104,
+        "modified": "2026-08-03T15:32:03"
+      },
+      {
+        "path": "reports/state_202683_iPhone_17_1_352_353_354_20260803_153203.json",
+        "size_bytes": 241598,
+        "modified": "2026-08-03T15:32:03"
+      },
+      {
+        "path": "reports/deep_search_report_202683_iPhone_17_20260803_151554.md",
+        "size_bytes": 37292,
+        "modified": "2026-08-03T15:15:54"
+      },
+      {
+        "path": "reports/state_202683_iPhone_17_20260803_151554.json",
+        "size_bytes": 188147,
+        "modified": "2026-08-03T15:15:54"
+      },
+      {
+        "path": "reports/deep_search_report_202683_iPhone_17_20260803_150107.md",
+        "size_bytes": 28631,
+        "modified": "2026-08-03T15:01:07"
+      },
+      {
+        "path": "reports/state_202683_iPhone_17_20260803_150107.json",
+        "size_bytes": 185107,
+        "modified": "2026-08-03T15:01:07"
+      }
+    ]
+  }
+}

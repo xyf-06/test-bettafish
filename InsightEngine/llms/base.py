@@ -4,11 +4,24 @@ Unified OpenAI-compatible LLM client for the Insight Engine, with retry support.
 
 import os
 import sys
+import time
 from datetime import datetime
 from typing import Any, Dict, Optional, Iterator, Generator
 from loguru import logger
 
 from openai import OpenAI
+
+try:
+    from openai import APIConnectionError, APITimeoutError, APIStatusError, InternalServerError, RateLimitError
+    RETRYABLE_OPENAI_EXCEPTIONS = (
+        APIConnectionError,
+        APITimeoutError,
+        APIStatusError,
+        InternalServerError,
+        RateLimitError,
+    )
+except ImportError:
+    RETRYABLE_OPENAI_EXCEPTIONS = tuple()
 
 current_dir = os.path.dirname(os.path.abspath(__file__))
 project_root = os.path.dirname(os.path.dirname(current_dir))
@@ -40,11 +53,14 @@ class LLMClient:
         self.base_url = base_url
         self.model_name = model_name
         self.provider = model_name
-        timeout_fallback = os.getenv("LLM_REQUEST_TIMEOUT") or os.getenv("INSIGHT_ENGINE_REQUEST_TIMEOUT") or "1800"
+        timeout_fallback = os.getenv("LLM_REQUEST_TIMEOUT") or os.getenv("INSIGHT_ENGINE_REQUEST_TIMEOUT") or "90"
         try:
             self.timeout = float(timeout_fallback)
         except ValueError:
-            self.timeout = 1800.0
+            self.timeout = 90.0
+        self.connection_retry_attempts = int(os.getenv("INSIGHT_ENGINE_CONNECTION_RETRIES", "2"))
+        self.connection_retry_initial_delay = float(os.getenv("INSIGHT_ENGINE_CONNECTION_RETRY_INITIAL_DELAY", "1.0"))
+        self.connection_retry_max_delay = float(os.getenv("INSIGHT_ENGINE_CONNECTION_RETRY_MAX_DELAY", "4.0"))
 
         client_kwargs: Dict[str, Any] = {
             "api_key": api_key,
@@ -54,9 +70,58 @@ class LLMClient:
             client_kwargs["base_url"] = base_url
         self.client = OpenAI(**client_kwargs)
 
+    def _retry_delay(self, attempt: int) -> float:
+        return min(
+            self.connection_retry_initial_delay * (2 ** attempt),
+            self.connection_retry_max_delay,
+        )
+
+    def _is_retryable_connection_error(self, exc: Exception) -> bool:
+        if RETRYABLE_OPENAI_EXCEPTIONS and isinstance(exc, RETRYABLE_OPENAI_EXCEPTIONS):
+            return True
+
+        message = str(exc).lower()
+        retryable_markers = (
+            "server disconnected without sending a response",
+            "connection error",
+            "remoteprotocolerror",
+            "read timeout",
+            "timed out",
+            "temporarily unavailable",
+            "connection reset",
+            "eof occurred in violation of protocol",
+        )
+        return any(marker in message for marker in retryable_markers)
+
+    def _create_completion_with_retry(self, *, messages: Any, timeout: float, **extra_params):
+        attempts = max(1, self.connection_retry_attempts + 1)
+        last_exception: Optional[Exception] = None
+
+        for attempt in range(attempts):
+            try:
+                return self.client.chat.completions.create(
+                    model=self.model_name,
+                    messages=messages,
+                    timeout=timeout,
+                    **extra_params,
+                )
+            except Exception as exc:
+                last_exception = exc
+                should_retry = self._is_retryable_connection_error(exc) and attempt < attempts - 1
+                if not should_retry:
+                    raise
+                delay = self._retry_delay(attempt)
+                logger.warning(
+                    f"LLM请求连接异常，第 {attempt + 1}/{attempts} 次尝试失败，将在 {delay:.1f}s 后重试: {exc}"
+                )
+                time.sleep(delay)
+
+        if last_exception is not None:
+            raise last_exception
+
     @with_retry(LLM_RETRY_CONFIG)
     def invoke(self, system_prompt: str, user_prompt: str, **kwargs) -> str:
-        current_time = datetime.now().strftime("%Y年%m月%d日%H时%M分")
+        current_time = datetime.now().strftime("%Y-%m-%d %H:%M")
         time_prefix = f"今天的实际时间是{current_time}"
         if user_prompt:
             user_prompt = f"{time_prefix}\n{user_prompt}"
@@ -72,8 +137,7 @@ class LLMClient:
 
         timeout = kwargs.pop("timeout", self.timeout)
 
-        response = self.client.chat.completions.create(
-            model=self.model_name,
+        response = self._create_completion_with_retry(
             messages=messages,
             timeout=timeout,
             **extra_params,
@@ -95,7 +159,7 @@ class LLMClient:
         Yields:
             响应文本块（str）
         """
-        current_time = datetime.now().strftime("%Y年%m月%d日%H时%M分")
+        current_time = datetime.now().strftime("%Y-%m-%d %H:%M")
         time_prefix = f"今天的实际时间是{current_time}"
         if user_prompt:
             user_prompt = f"{time_prefix}\n{user_prompt}"
@@ -113,22 +177,43 @@ class LLMClient:
 
         timeout = kwargs.pop("timeout", self.timeout)
 
-        try:
-            stream = self.client.chat.completions.create(
-                model=self.model_name,
-                messages=messages,
-                timeout=timeout,
-                **extra_params,
-            )
-            
-            for chunk in stream:
-                if chunk.choices and len(chunk.choices) > 0:
-                    delta = chunk.choices[0].delta
-                    if delta and delta.content:
-                        yield delta.content
-        except Exception as e:
-            logger.error(f"流式请求失败: {str(e)}")
-            raise e
+        attempts = max(1, self.connection_retry_attempts + 1)
+        last_exception: Optional[Exception] = None
+
+        for attempt in range(attempts):
+            emitted_any = False
+            try:
+                stream = self._create_completion_with_retry(
+                    messages=messages,
+                    timeout=timeout,
+                    **extra_params,
+                )
+
+                for chunk in stream:
+                    if chunk.choices and len(chunk.choices) > 0:
+                        delta = chunk.choices[0].delta
+                        if delta and delta.content:
+                            emitted_any = True
+                            yield delta.content
+                return
+            except Exception as e:
+                last_exception = e
+                should_retry = (
+                    not emitted_any
+                    and self._is_retryable_connection_error(e)
+                    and attempt < attempts - 1
+                )
+                if not should_retry:
+                    logger.error(f"流式请求失败: {str(e)}")
+                    raise e
+                delay = self._retry_delay(attempt)
+                logger.warning(
+                    f"流式LLM请求连接异常，第 {attempt + 1}/{attempts} 次尝试失败，将在 {delay:.1f}s 后重试: {e}"
+                )
+                time.sleep(delay)
+
+        if last_exception is not None:
+            raise last_exception
     
     @with_retry(LLM_RETRY_CONFIG)
     def stream_invoke_to_string(self, system_prompt: str, user_prompt: str, **kwargs) -> str:
@@ -165,3 +250,9 @@ class LLMClient:
             "model": self.model_name,
             "api_base": self.base_url or "default",
         }
+
+    def close(self) -> None:
+        """Best-effort close for the underlying OpenAI-compatible client."""
+        close_method = getattr(self.client, "close", None)
+        if callable(close_method):
+            close_method()

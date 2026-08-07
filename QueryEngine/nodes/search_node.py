@@ -4,6 +4,7 @@
 """
 
 import json
+import re
 from typing import Dict, Any
 from json.decoder import JSONDecodeError
 from loguru import logger
@@ -16,6 +17,83 @@ from ..utils.text_processing import (
     extract_clean_response,
     fix_incomplete_json
 )
+
+
+GENERIC_QUERY_MARKERS = (
+    "最新研究进展综述",
+    "相关主题研究",
+    "研究概述",
+    "研究综述",
+    "主题研究",
+    "深度研究补充信息",
+    "相关研究",
+    "最新进展",
+    "general overview",
+    "general research overview",
+    "AI framework trends",
+)
+
+
+def _build_anchor_query(original_query: str, title: str = "") -> str:
+    parts = []
+    for value in (original_query, title):
+        if isinstance(value, str):
+            stripped = value.strip()
+            if stripped and stripped not in parts:
+                parts.append(stripped)
+    return " ".join(parts) if parts else "相关主题研究"
+
+
+def _looks_generic_query(candidate_query: str) -> bool:
+    normalized = re.sub(r"\s+", "", (candidate_query or "")).lower()
+    if not normalized:
+        return True
+    return any(
+        re.sub(r"\s+", "", marker).lower() in normalized
+        for marker in GENERIC_QUERY_MARKERS
+    )
+
+
+def _contains_original_anchor(candidate_query: str, original_query: str) -> bool:
+    candidate_text = candidate_query or ""
+    candidate_lower = candidate_text.lower()
+    original_lower = (original_query or "").lower()
+
+    iphone_match = re.search(r"iphone\s*([0-9]+[a-z]*)", original_lower)
+    if iphone_match:
+        model_number = iphone_match.group(1)
+        has_brand_or_product = (
+            "iphone" in candidate_lower
+            or "apple" in candidate_lower
+            or "苹果" in candidate_text
+        )
+        return has_brand_or_product and model_number in candidate_lower
+
+    def is_weak_date_token(token: str) -> bool:
+        return bool(re.fullmatch(r"(19|20)\d{2}", token) or re.fullmatch(r"0?[1-9]|[12]\d|3[01]", token))
+
+    anchors = [
+        token
+        for token in re.findall(r"[A-Za-z0-9]+", original_query or "")
+        if token and not is_weak_date_token(token)
+    ]
+    if not anchors:
+        return True
+    return any(token.lower() in candidate_lower for token in anchors)
+
+
+def _stabilize_topic_query(candidate_query: str, original_query: str, title: str = "") -> str:
+    cleaned_candidate = (candidate_query or "").strip()
+    if not cleaned_candidate:
+        return _build_anchor_query(original_query, title)
+
+    if _looks_generic_query(cleaned_candidate):
+        return _build_anchor_query(original_query, title)
+
+    if not _contains_original_anchor(cleaned_candidate, original_query):
+        return _build_anchor_query(original_query, title)
+
+    return cleaned_candidate
 
 
 class FirstSearchNode(BaseNode):
@@ -35,11 +113,11 @@ class FirstSearchNode(BaseNode):
         if isinstance(input_data, str):
             try:
                 data = json.loads(input_data)
-                return "title" in data and "content" in data
+                return "query" in data and "title" in data and "content" in data
             except JSONDecodeError:
                 return False
         elif isinstance(input_data, dict):
-            return "title" in input_data and "content" in input_data
+            return "query" in input_data and "title" in input_data and "content" in input_data
         return False
     
     def run(self, input_data: Any, **kwargs) -> Dict[str, str]:
@@ -59,9 +137,11 @@ class FirstSearchNode(BaseNode):
             
             # 准备输入数据
             if isinstance(input_data, str):
-                message = input_data
+                data = json.loads(input_data)
             else:
-                message = json.dumps(input_data, ensure_ascii=False)
+                data = input_data.copy() if isinstance(input_data, dict) else input_data
+
+            message = json.dumps(data, ensure_ascii=False)
             
             logger.info("正在生成首次搜索查询")
             
@@ -69,7 +149,7 @@ class FirstSearchNode(BaseNode):
             response = self.llm_client.stream_invoke_to_string(SYSTEM_PROMPT_FIRST_SEARCH, message)
             
             # 处理响应
-            processed_response = self.process_output(response)
+            processed_response = self.process_output(response, data)
             
             logger.info(f"生成搜索查询: {processed_response.get('search_query', 'N/A')}")
             return processed_response
@@ -78,7 +158,7 @@ class FirstSearchNode(BaseNode):
             logger.exception(f"生成首次搜索查询失败: {str(e)}")
             raise e
     
-    def process_output(self, output: str) -> Dict[str, str]:
+    def process_output(self, output: str, input_data: Any = None) -> Dict[str, str]:
         """
         处理LLM输出，提取搜索查询和推理
         
@@ -89,6 +169,12 @@ class FirstSearchNode(BaseNode):
             包含search_query和reasoning的字典
         """
         try:
+            original_query = ""
+            paragraph_title = ""
+            if isinstance(input_data, dict):
+                original_query = input_data.get("query", "")
+                paragraph_title = input_data.get("title", "")
+
             # 清理响应文本
             cleaned_output = remove_reasoning_from_output(output)
             cleaned_output = clean_json_tags(cleaned_output)
@@ -115,30 +201,37 @@ class FirstSearchNode(BaseNode):
                         except JSONDecodeError:
                             logger.error("JSON修复失败")
                             # 返回默认查询
-                            return self._get_default_search_query()
+                            return self._get_default_search_query(original_query, paragraph_title)
                     else:
                         logger.error("无法修复JSON，使用默认查询")
-                        return self._get_default_search_query()
+                        return self._get_default_search_query(original_query, paragraph_title)
             
             # 验证和清理结果
             search_query = result.get("search_query", "")
             reasoning = result.get("reasoning", "")
+            search_tool = result.get("search_tool", "basic_search_news")
+            start_date = result.get("start_date", "")
+            end_date = result.get("end_date", "")
+            search_query = _stabilize_topic_query(search_query, original_query, paragraph_title)
             
             if not search_query:
                 logger.warning("未找到搜索查询，使用默认查询")
-                return self._get_default_search_query()
+                return self._get_default_search_query(original_query, paragraph_title)
             
             return {
                 "search_query": search_query,
-                "reasoning": reasoning
+                "reasoning": reasoning,
+                "search_tool": search_tool,
+                "start_date": start_date,
+                "end_date": end_date,
             }
             
         except Exception as e:
             self.log_error(f"处理输出失败: {str(e)}")
             # 返回默认查询
-            return self._get_default_search_query()
+            return self._get_default_search_query(original_query, paragraph_title)
     
-    def _get_default_search_query(self) -> Dict[str, str]:
+    def _get_default_search_query(self, original_query: str = "", title: str = "") -> Dict[str, str]:
         """
         获取默认搜索查询
         
@@ -146,8 +239,11 @@ class FirstSearchNode(BaseNode):
             默认的搜索查询字典
         """
         return {
-            "search_query": "相关主题研究",
-            "reasoning": "由于解析失败，使用默认搜索查询"
+            "search_query": _build_anchor_query(original_query, title),
+            "reasoning": "由于解析失败，使用原始主题锚点构造默认搜索查询",
+            "search_tool": "basic_search_news",
+            "start_date": "",
+            "end_date": "",
         }
 
 
@@ -168,12 +264,12 @@ class ReflectionNode(BaseNode):
         if isinstance(input_data, str):
             try:
                 data = json.loads(input_data)
-                required_fields = ["title", "content", "paragraph_latest_state"]
+                required_fields = ["query", "title", "content", "paragraph_latest_state"]
                 return all(field in data for field in required_fields)
             except JSONDecodeError:
                 return False
         elif isinstance(input_data, dict):
-            required_fields = ["title", "content", "paragraph_latest_state"]
+            required_fields = ["query", "title", "content", "paragraph_latest_state"]
             return all(field in input_data for field in required_fields)
         return False
     
@@ -194,9 +290,11 @@ class ReflectionNode(BaseNode):
             
             # 准备输入数据
             if isinstance(input_data, str):
-                message = input_data
+                data = json.loads(input_data)
             else:
-                message = json.dumps(input_data, ensure_ascii=False)
+                data = input_data.copy() if isinstance(input_data, dict) else input_data
+
+            message = json.dumps(data, ensure_ascii=False)
             
             logger.info("正在进行反思并生成新搜索查询")
             
@@ -204,7 +302,7 @@ class ReflectionNode(BaseNode):
             response = self.llm_client.stream_invoke_to_string(SYSTEM_PROMPT_REFLECTION, message)
             
             # 处理响应
-            processed_response = self.process_output(response)
+            processed_response = self.process_output(response, data)
             
             logger.info(f"反思生成搜索查询: {processed_response.get('search_query', 'N/A')}")
             return processed_response
@@ -213,7 +311,7 @@ class ReflectionNode(BaseNode):
             logger.exception(f"反思生成搜索查询失败: {str(e)}")
             raise e
     
-    def process_output(self, output: str) -> Dict[str, str]:
+    def process_output(self, output: str, input_data: Any = None) -> Dict[str, str]:
         """
         处理LLM输出，提取搜索查询和推理
         
@@ -224,6 +322,12 @@ class ReflectionNode(BaseNode):
             包含search_query和reasoning的字典
         """
         try:
+            original_query = ""
+            paragraph_title = ""
+            if isinstance(input_data, dict):
+                original_query = input_data.get("query", "")
+                paragraph_title = input_data.get("title", "")
+
             # 清理响应文本
             cleaned_output = remove_reasoning_from_output(output)
             cleaned_output = clean_json_tags(cleaned_output)
@@ -250,30 +354,37 @@ class ReflectionNode(BaseNode):
                         except JSONDecodeError:
                             logger.error("JSON修复失败")
                             # 返回默认查询
-                            return self._get_default_reflection_query()
+                            return self._get_default_reflection_query(original_query, paragraph_title)
                     else:
                         logger.error("无法修复JSON，使用默认查询")
-                        return self._get_default_reflection_query()
+                        return self._get_default_reflection_query(original_query, paragraph_title)
             
             # 验证和清理结果
             search_query = result.get("search_query", "")
             reasoning = result.get("reasoning", "")
+            search_tool = result.get("search_tool", "basic_search_news")
+            start_date = result.get("start_date", "")
+            end_date = result.get("end_date", "")
+            search_query = _stabilize_topic_query(search_query, original_query, paragraph_title)
             
             if not search_query:
                 logger.warning("未找到搜索查询，使用默认查询")
-                return self._get_default_reflection_query()
+                return self._get_default_reflection_query(original_query, paragraph_title)
             
             return {
                 "search_query": search_query,
-                "reasoning": reasoning
+                "reasoning": reasoning,
+                "search_tool": search_tool,
+                "start_date": start_date,
+                "end_date": end_date,
             }
             
         except Exception as e:
             logger.exception(f"处理输出失败: {str(e)}")
             # 返回默认查询
-            return self._get_default_reflection_query()
+            return self._get_default_reflection_query(original_query, paragraph_title)
     
-    def _get_default_reflection_query(self) -> Dict[str, str]:
+    def _get_default_reflection_query(self, original_query: str = "", title: str = "") -> Dict[str, str]:
         """
         获取默认反思搜索查询
         
@@ -281,6 +392,9 @@ class ReflectionNode(BaseNode):
             默认的反思搜索查询字典
         """
         return {
-            "search_query": "深度研究补充信息",
-            "reasoning": "由于解析失败，使用默认反思搜索查询"
+            "search_query": _build_anchor_query(original_query, title),
+            "reasoning": "由于解析失败，使用原始主题锚点构造默认反思搜索查询",
+            "search_tool": "basic_search_news",
+            "start_date": "",
+            "end_date": "",
         }

@@ -27,9 +27,13 @@ import os
 import json
 from loguru import logger
 import asyncio
-from typing import List, Dict, Any, Optional, Literal
+from typing import List, Dict, Any, Optional
+try:
+    from typing import Literal
+except ImportError:
+    from typing_extensions import Literal
 from dataclasses import dataclass, field
-from ..utils.db import fetch_all
+from ..utils.db import dispose_async_engine, fetch_all
 from datetime import datetime, timedelta, date
 from InsightEngine.utils.config import settings
 
@@ -73,26 +77,47 @@ class MediaCrawlerDB:
         """
         初始化客户端。
         """
-        pass
+        self._loop: Optional[asyncio.AbstractEventLoop] = None
+
+    def _get_or_create_loop(self) -> asyncio.AbstractEventLoop:
+        """Keep one event loop per crawler instance so resources can be closed cleanly."""
+        if self._loop is None or self._loop.is_closed():
+            self._loop = asyncio.new_event_loop()
+        asyncio.set_event_loop(self._loop)
+        return self._loop
         
     def _execute_query(self, query: str, params: tuple = None) -> List[Dict[str, Any]]:
         try:
-            # 获取或创建event loop
-            try:
-                loop = asyncio.get_event_loop()
-                if loop.is_closed():
-                    loop = asyncio.new_event_loop()
-                    asyncio.set_event_loop(loop)
-            except RuntimeError:
-                loop = asyncio.new_event_loop()
-                asyncio.set_event_loop(loop)
-            
-            # 直接运行协程
-            return loop.run_until_complete(fetch_all(query, params))
+            loop = self._get_or_create_loop()
+            return loop.run_until_complete(
+                asyncio.wait_for(fetch_all(query, params), timeout=settings.SEARCH_TIMEOUT)
+            )
+        except asyncio.TimeoutError:
+            logger.warning(f"数据库查询超时（>{settings.SEARCH_TIMEOUT}s），已跳过当前查询")
+            return []
         
         except Exception as e:
             logger.exception(f"数据库查询时发生错误: {e}")
             return []
+
+    def close(self):
+        """Dispose async DB resources so the host process can exit promptly."""
+        if self._loop is None or self._loop.is_closed():
+            self._loop = None
+            return
+
+        try:
+            asyncio.set_event_loop(self._loop)
+            self._loop.run_until_complete(dispose_async_engine())
+            self._loop.run_until_complete(self._loop.shutdown_asyncgens())
+            if hasattr(self._loop, "shutdown_default_executor"):
+                self._loop.run_until_complete(self._loop.shutdown_default_executor())
+        except Exception as e:
+            logger.exception(f"关闭数据库资源时发生错误: {e}")
+        finally:
+            asyncio.set_event_loop(None)
+            self._loop.close()
+            self._loop = None
 
     @staticmethod
     def _to_datetime(ts: Any) -> Optional[datetime]:

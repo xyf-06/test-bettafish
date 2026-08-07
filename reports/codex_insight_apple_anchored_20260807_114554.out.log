@@ -1,0 +1,34 @@
+WeiboMultilingualSentimentAnalyzer initialized but disabled: 缺少依赖: PyTorch / Transformers，情感分析已禁用。
+__CODEX_INSIGHT_START__
+{"_bettafish_progress": {"phase": "researching", "status_detail": "starting_research", "progress": 2}}
+{"_bettafish_progress": {"phase": "researching", "status_detail": "generating_report_structure", "progress": 5}}
+{"_bettafish_progress": {"phase": "researching", "status_detail": "report_structure_ready_2_paragraphs", "progress": 15}}
+{"_bettafish_progress": {"phase": "researching", "status_detail": "paragraph_1_initial_search_query", "progress": 15}}
+{"_bettafish_progress": {"phase": "researching", "status_detail": "paragraph_1_initial_search_running", "progress": 22}}
+{"_bettafish_progress": {"phase": "researching", "status_detail": "paragraph_1_initial_summary", "progress": 30}}
+{"_bettafish_progress": {"phase": "researching", "status_detail": "paragraph_1_initial_summary_done", "progress": 36}}
+{"_bettafish_progress": {"phase": "researching", "status_detail": "paragraph_1_reflection_1_query", "progress": 36}}
+无法解析JSON响应: {
+  "search_query": "苹果发布会翻车 iPhone18 预购 黄牛 屏幕闪屏",
+  "search_tool": "search_topic_globally",
+  "reasoning": "当前段落内容过于官方化，使用了"事件起源"、"舆情爆发节点"等公文式语言，缺乏真实民众声音。需要搜索网民实际讨论的接地气关键词（如"翻车"、"预购"、"黄牛"、"闪屏"）来了解真实舆...
+{"_bettafish_progress": {"phase": "researching", "status_detail": "paragraph_1_reflection_1_search", "progress": 42}}
+{"_bettafish_progress": {"phase": "researching", "status_detail": "paragraph_1_reflection_1_done", "progress": 48}}
+{"_bettafish_progress": {"phase": "researching", "status_detail": "paragraph_2_initial_search_query", "progress": 50}}
+{"_bettafish_progress": {"phase": "researching", "status_detail": "paragraph_2_initial_search_running", "progress": 57}}
+{"_bettafish_progress": {"phase": "researching", "status_detail": "paragraph_2_initial_summary", "progress": 65}}
+{"_bettafish_progress": {"phase": "researching", "status_detail": "paragraph_2_initial_summary_done", "progress": 71}}
+{"_bettafish_progress": {"phase": "researching", "status_detail": "paragraph_2_reflection_1_query", "progress": 71}}
+无法解析JSON响应: {
+  "search_query": "iPhone 18" "工资" "犹豫" "买得起吗" "等等党",
+  "search_tool": "search_topic_on_platform",
+  "platform": "weibo",
+  "start_date": "2026-08-01",
+  "end_date": "2026-08-07",
+  "reasoning": "报告...
+{"_bettafish_progress": {"phase": "researching", "status_detail": "paragraph_2_reflection_1_search", "progress": 77}}
+{"_bettafish_progress": {"phase": "researching", "status_detail": "paragraph_2_reflection_1_done", "progress": 83}}
+{"_bettafish_progress": {"phase": "finalizing", "status_detail": "generating_final_report", "progress": 90}}
+{"_bettafish_progress": {"phase": "finalizing", "status_detail": "report_saved", "progress": 98, "report_path": "reports/deep_search_report_苹果手机_20260807_115330.md"}}
+{"_bettafish_progress": {"phase": "finalizing", "status_detail": "report_saved", "progress": 98}}
+__CODEX_REPORT_PATH__ reports/deep_search_report_苹果手机_20260807_115330.md

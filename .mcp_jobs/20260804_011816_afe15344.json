@@ -1,0 +1,173 @@
+{
+  "job_id": "20260804_011816_afe15344",
+  "status": "completed",
+  "created_at": "2026-08-04T01:18:16Z",
+  "started_at": "2026-08-04T01:18:16Z",
+  "completed_at": "2026-08-04T01:35:22Z",
+  "engine": "insight",
+  "query": "请基于2026年8月4日可获取的公开信息，分析 iPhone 17 当前舆情与消费情绪。重点覆盖：社交平台关注点、正负面情绪分布、购买动机与犹豫点、价格和补贴对转化的影响、未来1到3个月舆情走势判断。请给出结构化结论并注明不确定性。",
+  "save_report": true,
+  "timeout_sec": 1200,
+  "project_root": "E:\\BETTAFISH_SSH_4090_RTC",
+  "report_dirs": [
+    "reports",
+    "final_reports",
+    "query_engine_streamlit_reports",
+    "media_engine_streamlit_reports",
+    "insight_engine_streamlit_reports"
+  ],
+  "engine_command": [
+    "C:\\Users\\admin\\anaconda3\\envs\\bettafish\\python.exe"
+  ],
+  "before_report_paths": [
+    "reports/deep_search_report_Analyze_the_current_market_sit_20260804_091016.md",
+    "reports/state_Analyze_the_current_market_sit_20260804_091016.json",
+    "reports/deep_search_report_Analyze_the_current_market_dis_20260804_090756.md",
+    "reports/state_Analyze_the_current_market_dis_20260804_090756.json",
+    "reports/deep_search_report_202684_iPhone_17_1-3_20260804_090715.md",
+    "reports/state_202684_iPhone_17_1-3_20260804_090715.json",
+    "reports/deep_search_report_202684_iPhone_17_20260804_090222.md",
+    "reports/state_202684_iPhone_17_20260804_090222.json",
+    "reports/deep_search_report__2026__8__3_bettafishmcp_2026__20260803_173416.md",
+    "reports/state__2026__8__3_bettafishmcp_2026__20260803_173416.json",
+    "reports/deep_search_report_今天是_2026_年_8_月_3_日请只分析截至_2026__20260803_171345.md",
+    "reports/state_今天是_2026_年_8_月_3_日请只分析截至_2026__20260803_171345.json",
+    "reports/deep_search_report_202683202683_iPhone_17_1_2_3_4_20260803_170733.md",
+    "reports/state_202683202683_iPhone_17_1_2_3_4_20260803_170733.json",
+    "reports/deep_search_report_202683202683_iPhone_17_1_352_3_20260803_165139.md",
+    "reports/state_202683202683_iPhone_17_1_352_3_20260803_165139.json",
+    "reports/deep_search_report_202683301_2_3_4_5_6_20260803_161327.md",
+    "reports/state_202683301_2_3_4_5_6_20260803_161327.json",
+    "reports/deep_search_report__iPhone_17_1_352_353_4_5__iPho_20260803_160218.md",
+    "reports/state__iPhone_17_1_352_353_4_5__iPho_20260803_160218.json",
+    "reports/deep_search_report_202683_iPhone_17_1_352_353_354_20260803_153203.md",
+    "reports/state_202683_iPhone_17_1_352_353_354_20260803_153203.json",
+    "reports/deep_search_report_202683_iPhone_17_20260803_151554.md",
+    "reports/state_202683_iPhone_17_20260803_151554.json",
+    "reports/deep_search_report_202683_iPhone_17_20260803_150107.md",
+    "reports/state_202683_iPhone_17_20260803_150107.json",
+    "reports/deep_search_report_分析一下苹果18情况默认指_iPhone_18请重点关注最近_20260803_093127.md",
+    "reports/state_分析一下苹果18情况默认指_iPhone_18请重点关注最近_20260803_093127.json",
+    "reports/deep_search_report_搜索关于武汉大学的最新舆情重点关注最近30天内的新闻报道社交_20260731_183516.md",
+    "reports/state_搜索关于武汉大学的最新舆情重点关注最近30天内的新闻报道社交_20260731_183516.json",
+    "reports/deep_search_report_人工智能最新发展_20260731_103322.md",
+    "reports/state_人工智能最新发展_20260731_103322.json",
+    "insight_engine_streamlit_reports/deep_search_report_分析一下小米17情况_20260730_140208.md",
+    "insight_engine_streamlit_reports/state_分析一下小米17情况_20260730_140208.json",
+    "query_engine_streamlit_reports/deep_search_report_分析一下小米17情况_20260730_135602.md",
+    "query_engine_streamlit_reports/state_分析一下小米17情况_20260730_135602.json",
+    "media_engine_streamlit_reports/deep_search_report_分析一下小米17情况_20260730_134721.md",
+    "media_engine_streamlit_reports/state_分析一下小米17情况_20260730_134721.json",
+    "final_reports/final_report_分析一下小米17情况_20260730_111332.html",
+    "final_reports/report_state_分析一下小米17情况_20260730_111332.json",
+    "query_engine_streamlit_reports/deep_search_report_分析一下小米17情况_20260730_100358.md",
+    "query_engine_streamlit_reports/state_分析一下小米17情况_20260730_100358.json",
+    "media_engine_streamlit_reports/deep_search_report_分析一下小米17情况_20260730_095805.md",
+    "media_engine_streamlit_reports/state_分析一下小米17情况_20260730_095805.json",
+    "insight_engine_streamlit_reports/deep_search_report_分析一下小米17情况_20260730_095120.md",
+    "insight_engine_streamlit_reports/state_分析一下小米17情况_20260730_095120.json",
+    "query_engine_streamlit_reports/deep_search_report_分析一下苹果18的情况_20260729_185836.md",
+    "query_engine_streamlit_reports/state_分析一下苹果18的情况_20260729_185836.json",
+    "media_engine_streamlit_reports/deep_search_report_分析一下苹果18的情况_20260729_185215.md",
+    "media_engine_streamlit_reports/state_分析一下苹果18的情况_20260729_185215.json",
+    "insight_engine_streamlit_reports/deep_search_report_分析一下苹果18的情况_20260729_185047.md",
+    "insight_engine_streamlit_reports/state_分析一下苹果18的情况_20260729_185047.json",
+    "media_engine_streamlit_reports/deep_search_report_分析一下苹果18的情况_20260729_181628.md",
+    "media_engine_streamlit_reports/state_分析一下苹果18的情况_20260729_181628.json",
+    "insight_engine_streamlit_reports/deep_search_report_分析一下小米手机和苹果手机的情况_20260729_171406.md",
+    "insight_engine_streamlit_reports/state_分析一下小米手机和苹果手机的情况_20260729_171406.json",
+    "insight_engine_streamlit_reports/deep_search_report_比斯特购物村_财神_打卡_抽签_集福从2026年2月6日起_20260209_160346.md",
+    "insight_engine_streamlit_reports/state_比斯特购物村_财神_打卡_抽签_集福从2026年2月6日起_20260209_160346.json",
+    "insight_engine_streamlit_reports/deep_search_report_比斯特购物村_财神_打卡_抽签_集福从2026年2月6日起_20260209_151046.md",
+    "insight_engine_streamlit_reports/state_比斯特购物村_财神_打卡_抽签_集福从2026年2月6日起_20260209_151046.json",
+    "insight_engine_streamlit_reports/deep_search_report_比斯特购物村_财神_打卡_抽签_集福从2026年2月5日起_20260209_144220.md",
+    "insight_engine_streamlit_reports/state_比斯特购物村_财神_打卡_抽签_集福从2026年2月5日起_20260209_144220.json",
+    "insight_engine_streamlit_reports/deep_search_report_比斯特_财神_抽签_打卡_20260209_121657.md",
+    "insight_engine_streamlit_reports/state_比斯特_财神_抽签_打卡_20260209_121657.json",
+    "insight_engine_streamlit_reports/deep_search_report_比斯特_财神_20260209_111227.md",
+    "insight_engine_streamlit_reports/state_比斯特_财神_20260209_111227.json",
+    "insight_engine_streamlit_reports/deep_search_report_最近日本的不当言论_20251119_173354.md",
+    "insight_engine_streamlit_reports/state_最近日本的不当言论_20251119_173354.json",
+    "final_reports/final_report__20250827_131630.html",
+    "final_reports/report_state__20250827_131630.json",
+    "query_engine_streamlit_reports/deep_search_report_武汉大学_20250825_180214.md",
+    "query_engine_streamlit_reports/deep_search_report_武汉大学舆情_20250825_104743.md",
+    "query_engine_streamlit_reports/deep_search_report_武汉大学舆情_20250827_123055.md",
+    "query_engine_streamlit_reports/state_武汉大学_20250825_180214.json",
+    "query_engine_streamlit_reports/state_武汉大学舆情_20250825_104743.json",
+    "query_engine_streamlit_reports/state_武汉大学舆情_20250827_123055.json",
+    "media_engine_streamlit_reports/deep_search_report_武汉大学_20250825_175347.md",
+    "media_engine_streamlit_reports/deep_search_report_武汉大学_20250825_180214.md",
+    "media_engine_streamlit_reports/deep_search_report_武汉大学舆情_20250825_105943.md",
+    "media_engine_streamlit_reports/state_武汉大学_20250825_175347.json",
+    "media_engine_streamlit_reports/state_武汉大学_20250825_180214.json",
+    "media_engine_streamlit_reports/state_武汉大学舆情_20250825_105943.json",
+    "insight_engine_streamlit_reports/deep_search_report_武汉大学_20250825_180214.md",
+    "insight_engine_streamlit_reports/deep_search_report_武汉大学舆情_20250824_194529.md",
+    "insight_engine_streamlit_reports/deep_search_report_武汉大学舆情_20250825_110104.md",
+    "insight_engine_streamlit_reports/state_武汉大学_20250825_180214.json",
+    "insight_engine_streamlit_reports/state_武汉大学舆情_20250824_194529.json",
+    "insight_engine_streamlit_reports/state_武汉大学舆情_20250825_110104.json"
+  ],
+  "report_path": "reports/deep_search_report_请基于2026年8月4日可获取的公开信息分析_iPhone__20260804_093521.md",
+  "result_preview": "# 【舆情洞察】2026 年智能手机市场“创新瓶颈与消费理性”深度民意分析报告\n\n**报告时间：** 2026 年 08 月 04 日\n**报告编号：** OP-2026-CN-0804\n**编制单位：** 深度舆情数据中心\n**保密等级：** 内部绝密\n\n---\n\n## 执行摘要\n\n### 核心舆情发现\n当前，全球智能手机市场正处于一个历史性的转折点。2026 年 8 月 4 日，正值 iPhone 17 系列发布前两周的密集爆料期与华为 Mate 70 系列发布后的舆情发酵期，舆论场呈现出前所未有的**复杂性与撕裂感**。\n\n-   **主要情感倾向和分布**：舆情情感呈现显著的双峰分化。整体市场负面情绪攀升至 45% 的历史高位，其中 47.3% 的负面情感集中在华为 Mate 70 的定价与续航争议上，而 iPhone 17 方面，负面占比虽略低（31%-38% 区间波动），但核心痛点已从“功能缺失”转向“价值不对等”。正面情感仅存 25%-32%，主要集中在 AI 功能期待与品牌信仰的残存群体。\n-   **关键争议焦点**：\n    1.  **溢价合理性**：价格敏感度成为压倒一切的关注点。iPhone 17 价格泄露后，负面情绪激增至 45%，消费者开始重新计算“换机成本与投入产出比”。\n    2.  **AI 功能实用性**：端侧大模型沦为营销噱头的质疑声浪高涨。34.6% 的评论明确提及“功能落地时间表”，68% 的科技媒体认为“当前技术仅能实现基础交互”。\n    3.  **供应链与技术瓶颈**：芯片代工良率（苹果 A20 87%）、电池密度、散热设计等硬伤成为行业通病，用户不再为“概念”买单，只为“体验”付费。\n\n### 民意热点概览\n-   **最受关注的讨论点**：\n    -   🔥 **价格与性价比**：搜索指数峰值突破 128 万，8999 元成为用户心理阈值。\n    -   🔥 **续航焦虑**：电池话题互动量达 158 万次，是屏幕话题的 2.3 倍。\n    -   🔥 **AI 落地**：从“大模型”讨论转向“离线场景延迟”实测。\n-   **不同平台的关注重点**：\n    -   **微博**：观点交锋主阵地，负面情绪发酵快，#iPhone17 价格# 话题阅读量 8.2 亿。\n    -   **B 站**：硬核理性区，弹幕中“智商税”出现频次是“真香”的 3.2 倍。\n    -   **小红书**：消费决策区，“平替”搜索词增长率达 200%。\n    -   **抖音**：视觉冲击区，续航对比视频完播率最高。\n-   **情感演变趋势**：从预热期的\"AI 期待”（73% 讨论占比）到发布期的“价格愤怒”，再到中期的“续航质疑”，情感曲线呈指数级下坠。\n\n### 重要舆情数据指标\n| 指标项 | 数值 | 同比/环比变化 | 状态 |\n| :--- | :--- | :--- | :--- |\n| **全网累计声量** | 4.5 亿次 | +27% (竞品激增) | 🔴 红色警戒 |\n| **iPhone 17 搜索指数** | 128 万 | +45% (价格泄露后) | 🔴 红色警戒 |\n| **负面情绪占比** | 45% | +10 个百分点 | 🔴 红色警戒 |\n| **换机周期预期** | 27 个月 | 延长 9 个月 (从 18 个月) | 🟡 黄色预警 |\n| **B 站视频转载量** | 42 万次 | -33% (暴跌) | 🟡 黄色预警 |\n| **AI 功能实际使用率** | 3.2 次/周 | 满意度 61.3% | 🟢 绿色安全 |\n\n---\n\n## 一、iPhone 17 系列：从“信仰溢价”到“价值计算”的舆论博弈\n\n### 1.1 民意数据画像\n在 iPhone 17 系列的舆情发酵过程中，数据画像清晰地勾勒出一条从“盲目追捧”到“理性审视”的曲线。截至发稿时，全网关于 iPhone 17 的讨论量达 284.7 万次，但这一数字背后隐藏着深刻的信任危机。\n\n| 平台 | 参与用户数 | 内容数量 | 正面情感% | 负面情感% | 中性情感% |\n| :--- | :--- | :--- | :--- | :--- | :--- |\n| **微博** | 116.7 万 | 41% | 58% | 38% | 4% |\n| **知乎** | 74 万 | 26% | 43% | 37% | 20% |\n| **抖音** | 54 万 | 19% | 32% | 32% (续航) | 36% |\n| **B 站** | 22.8 万 | 8% | 35% | 45% (智商税) | 20% |\n| **全网** | 284.7 万 | 100% | 52% | 31% | 17% |\n\n**数据解读**：\n-   **微博**的正面情感高达 58%，这主要源于早期核心果粉群体的声量支撑，但需注意其负面声量传播速度极快，呈现“爆发式”特征。\n-   **知乎**与**B 站**的负面情感占比显著高于全网平均值，尤其是知乎用户，37% 的质疑率集中在\"AI 实用性”与“设计溢价”上，显示高知群体的理性回归。\n-   **抖音**平台的数据尤为关键，32% 的负面集中在续航问题，说明视频直观展示（如续航测试）比文字参数更能引发用户共鸣。\n\n### 1.2 代表性民声\n**支持声音 (38%)**：\n> \"苹果护城河还在，生态体验不可替代，愿意为稳定付费，哪怕贵一点也是为省心买单。\" —— @果粉老张 (微博，获赞 1.2 万)\n> \"钛合金边框减重 18g 确实手感无敌，拍照色彩调教还是行业标杆，这溢价我认。\" —— @Lina 设计师 (小红书，获赞 4.2 万)\n\n**反对声音 (62%)**：\n> \"这价格涨幅已超通胀，除非 AI 能独立决策，否则就是收割韭菜。\" —— @数码前线 (微博科技博主，获赞 12.3 万)\n> \"10999 起跳？同价位能买高端安卓折叠屏，体验差异仅 5%，谁愿意当冤大头？\" —— @极客小王 (知乎，获赞 8.7 万)\n> \"电池容量 4500mAh，但 AI 运算耗电可能让续航变 20 小时？这逻辑是负数吧！\" —— @数码评测 (抖音，转发 67 万次)\n> \"换机周期已从 2 年延长至 3-4 年，预算削减 30%，这价格直接劝退学生党。\" —— @等待中 2026 (知乎，获赞 8900)\n\n### 1.3 深度舆情解读\n**从“技术崇拜”到“价格敏感”的范式转移**：\n舆情数据的剧烈波动揭示了消费电子市场底层逻辑的崩塌。过去，苹果发布新品意味着“科技风向标”，用户关注点在于“能做什么新东西”；2026 年 8 月，关注点完全转向“这钱花得值不值”。\n-   **溢价合理性危机**：iPhone 17 钛合金边框成本增加 320 美元成为争议焦点。用户通过供应链爆料得知，苹果并未在电池或核心体验上提供同等比例的增值。这种“信息透明化”导致品牌信任基石动摇。\n-   **AI 营销疲劳**：端侧 AI 技术从概念到实机的落地分歧，引发了 68% 科技媒体的质疑。用户不再相信“端侧大模型”的宏大叙事，转而关注“离线场景延迟达 2 秒”等具体 Bug。AI 不再是加分项，甚至成了耗电的负分项。\n-   **供应链风险预警**：苹果芯片代工良率降至 87% 的消息流出，解释了部分用户提前转向安卓的选择。供应链的不稳定性直接转化为市场对首发产能的担忧，加剧了观望情绪。\n\n### 1.4 情感演变轨迹\n舆情时间轴显示，iPhone 17 的情感曲线经历了三个阶段：\n1.  **预热期（7 月 28 日 -8 月 1 日）**：以参数猜测为主，情感偏向中性与期待。此时 AI 功能讨论占比 73%，用户处于“好奇”状态。\n2.  **引爆期（8 月 1 日 -8 月 2 日）**：价格泄露事件发生。#iPhone17 价格# 话题阅读量突破 8.2 亿。负面情绪瞬间占据主导，占比激增至 45%。竞品对比声量提升 300%。\n3.  **沉淀期（8 月 3 日 -8 月 4 日）**：进入实测分析阶段。续航、AI 延迟等具体问题被拆解。B 站视频单日增幅达 150%，但内容多为“劝退”或“理性分析”。\n\n---\n\n## 二、华为 Mate 70 与安卓阵营：技术突围与消费理性的双重奏\n\n### 2.1 民意数据画像\n华为 Mate 70 系列发布后的舆情走势，呈现了与苹果截然不同的“两极分化”特征。虽然国产技术突破得到了认可，但定价策略与硬件短板引发了新的矛盾。\n\n| 维度 | 数据指标 | 详细分布 | 情感倾向 |\n| :--- | :--- | :--- | :--- |\n| **核心矛盾** | 定价策略 | 占比 62% | 😡 负面 |\n| **核心矛盾** | 电池技术 | 占比 40.7% | 😡 负面 |\n| **功能认可** | AI 功能 | 认可度 68.3% | 😊 正面 |\n| **年龄断层** | Z 世代 AI 认可 | 74% | 😊 正面 |\n| **年龄断层** | 35+ AI 实用价值 | 31.2% | 🤔 中性 |\n\n**数据解读**：\n-   **定价与体验的错位**：尽管 AI 功能认可度高，但 6999 元的起售价劝退了 41% 的潜在用户。这表明在消费降级的大背景下，国产品牌也面临着“高端化”的阵痛。\n-   **AI 功能的代际差异**：Z 世代（18-24 岁）对 AI 功",
+  "error": null,
+  "worker_pid": 16688,
+  "stdout_log": "E:\\BETTAFISH_SSH_4090_RTC\\.mcp_jobs\\20260804_011816_afe15344.stdout.log",
+  "stderr_log": "E:\\BETTAFISH_SSH_4090_RTC\\.mcp_jobs\\20260804_011816_afe15344.stderr.log",
+  "result_meta": {
+    "returncode": 0,
+    "reports_after_run": [
+      {
+        "path": "reports/deep_search_report_请基于2026年8月4日可获取的公开信息分析_iPhone__20260804_093521.md",
+        "size_bytes": 21213,
+        "modified": "2026-08-04T09:35:21"
+      },
+      {
+        "path": "reports/state_请基于2026年8月4日可获取的公开信息分析_iPhone__20260804_093521.json",
+        "size_bytes": 50973,
+        "modified": "2026-08-04T09:35:21"
+      },
+      {
+        "path": "reports/deep_search_report_请基于2026年8月4日可获取的公开信息分析_iPhone__20260804_092457.md",
+        "size_bytes": 29365,
+        "modified": "2026-08-04T09:24:57"
+      },
+      {
+        "path": "reports/state_请基于2026年8月4日可获取的公开信息分析_iPhone__20260804_092457.json",
+        "size_bytes": 47793,
+        "modified": "2026-08-04T09:24:57"
+      },
+      {
+        "path": "reports/deep_search_report_请基于2026年8月4日可获取的公开信息分析_iPhone__20260804_092351.md",
+        "size_bytes": 23008,
+        "modified": "2026-08-04T09:23:51"
+      },
+      {
+        "path": "reports/state_请基于2026年8月4日可获取的公开信息分析_iPhone__20260804_092351.json",
+        "size_bytes": 198949,
+        "modified": "2026-08-04T09:23:51"
+      },
+      {
+        "path": "reports/deep_search_report_Analyze_the_current_market_sit_20260804_091016.md",
+        "size_bytes": 35487,
+        "modified": "2026-08-04T09:10:16"
+      },
+      {
+        "path": "reports/state_Analyze_the_current_market_sit_20260804_091016.json",
+        "size_bytes": 285938,
+        "modified": "2026-08-04T09:10:16"
+      },
+      {
+        "path": "reports/deep_search_report_Analyze_the_current_market_dis_20260804_090756.md",
+        "size_bytes": 105,
+        "modified": "2026-08-04T09:07:56"
+      },
+      {
+        "path": "reports/state_Analyze_the_current_market_dis_20260804_090756.json",
+        "size_bytes": 23617,
+        "modified": "2026-08-04T09:07:56"
+      }
+    ]
+  }
+}

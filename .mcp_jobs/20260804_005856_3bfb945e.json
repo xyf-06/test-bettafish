@@ -1,0 +1,165 @@
+{
+  "job_id": "20260804_005856_3bfb945e",
+  "status": "completed",
+  "created_at": "2026-08-04T00:58:56Z",
+  "started_at": "2026-08-04T00:58:57Z",
+  "completed_at": "2026-08-04T01:10:17Z",
+  "engine": "query",
+  "query": "Analyze the current market situation of iPhone 17 as of August 4, 2026. Focus on product lifecycle stage, sales momentum, pricing, carrier and retail subsidies, channel inventory, China versus global market performance, comparison with key competitors, and the likely market trend over the next 1-3 months. Provide a structured conclusion and note uncertainties.",
+  "save_report": true,
+  "timeout_sec": 1200,
+  "project_root": "E:\\BETTAFISH_SSH_4090_RTC",
+  "report_dirs": [
+    "reports",
+    "final_reports",
+    "query_engine_streamlit_reports",
+    "media_engine_streamlit_reports",
+    "insight_engine_streamlit_reports"
+  ],
+  "engine_command": [
+    "C:\\Users\\admin\\anaconda3\\envs\\bettafish\\python.exe"
+  ],
+  "before_report_paths": [
+    "reports/deep_search_report__2026__8__3_bettafishmcp_2026__20260803_173416.md",
+    "reports/state__2026__8__3_bettafishmcp_2026__20260803_173416.json",
+    "reports/deep_search_report_今天是_2026_年_8_月_3_日请只分析截至_2026__20260803_171345.md",
+    "reports/state_今天是_2026_年_8_月_3_日请只分析截至_2026__20260803_171345.json",
+    "reports/deep_search_report_202683202683_iPhone_17_1_2_3_4_20260803_170733.md",
+    "reports/state_202683202683_iPhone_17_1_2_3_4_20260803_170733.json",
+    "reports/deep_search_report_202683202683_iPhone_17_1_352_3_20260803_165139.md",
+    "reports/state_202683202683_iPhone_17_1_352_3_20260803_165139.json",
+    "reports/deep_search_report_202683301_2_3_4_5_6_20260803_161327.md",
+    "reports/state_202683301_2_3_4_5_6_20260803_161327.json",
+    "reports/deep_search_report__iPhone_17_1_352_353_4_5__iPho_20260803_160218.md",
+    "reports/state__iPhone_17_1_352_353_4_5__iPho_20260803_160218.json",
+    "reports/deep_search_report_202683_iPhone_17_1_352_353_354_20260803_153203.md",
+    "reports/state_202683_iPhone_17_1_352_353_354_20260803_153203.json",
+    "reports/deep_search_report_202683_iPhone_17_20260803_151554.md",
+    "reports/state_202683_iPhone_17_20260803_151554.json",
+    "reports/deep_search_report_202683_iPhone_17_20260803_150107.md",
+    "reports/state_202683_iPhone_17_20260803_150107.json",
+    "reports/deep_search_report_分析一下苹果18情况默认指_iPhone_18请重点关注最近_20260803_093127.md",
+    "reports/state_分析一下苹果18情况默认指_iPhone_18请重点关注最近_20260803_093127.json",
+    "reports/deep_search_report_搜索关于武汉大学的最新舆情重点关注最近30天内的新闻报道社交_20260731_183516.md",
+    "reports/state_搜索关于武汉大学的最新舆情重点关注最近30天内的新闻报道社交_20260731_183516.json",
+    "reports/deep_search_report_人工智能最新发展_20260731_103322.md",
+    "reports/state_人工智能最新发展_20260731_103322.json",
+    "insight_engine_streamlit_reports/deep_search_report_分析一下小米17情况_20260730_140208.md",
+    "insight_engine_streamlit_reports/state_分析一下小米17情况_20260730_140208.json",
+    "query_engine_streamlit_reports/deep_search_report_分析一下小米17情况_20260730_135602.md",
+    "query_engine_streamlit_reports/state_分析一下小米17情况_20260730_135602.json",
+    "media_engine_streamlit_reports/deep_search_report_分析一下小米17情况_20260730_134721.md",
+    "media_engine_streamlit_reports/state_分析一下小米17情况_20260730_134721.json",
+    "final_reports/final_report_分析一下小米17情况_20260730_111332.html",
+    "final_reports/report_state_分析一下小米17情况_20260730_111332.json",
+    "query_engine_streamlit_reports/deep_search_report_分析一下小米17情况_20260730_100358.md",
+    "query_engine_streamlit_reports/state_分析一下小米17情况_20260730_100358.json",
+    "media_engine_streamlit_reports/deep_search_report_分析一下小米17情况_20260730_095805.md",
+    "media_engine_streamlit_reports/state_分析一下小米17情况_20260730_095805.json",
+    "insight_engine_streamlit_reports/deep_search_report_分析一下小米17情况_20260730_095120.md",
+    "insight_engine_streamlit_reports/state_分析一下小米17情况_20260730_095120.json",
+    "query_engine_streamlit_reports/deep_search_report_分析一下苹果18的情况_20260729_185836.md",
+    "query_engine_streamlit_reports/state_分析一下苹果18的情况_20260729_185836.json",
+    "media_engine_streamlit_reports/deep_search_report_分析一下苹果18的情况_20260729_185215.md",
+    "media_engine_streamlit_reports/state_分析一下苹果18的情况_20260729_185215.json",
+    "insight_engine_streamlit_reports/deep_search_report_分析一下苹果18的情况_20260729_185047.md",
+    "insight_engine_streamlit_reports/state_分析一下苹果18的情况_20260729_185047.json",
+    "media_engine_streamlit_reports/deep_search_report_分析一下苹果18的情况_20260729_181628.md",
+    "media_engine_streamlit_reports/state_分析一下苹果18的情况_20260729_181628.json",
+    "insight_engine_streamlit_reports/deep_search_report_分析一下小米手机和苹果手机的情况_20260729_171406.md",
+    "insight_engine_streamlit_reports/state_分析一下小米手机和苹果手机的情况_20260729_171406.json",
+    "insight_engine_streamlit_reports/deep_search_report_比斯特购物村_财神_打卡_抽签_集福从2026年2月6日起_20260209_160346.md",
+    "insight_engine_streamlit_reports/state_比斯特购物村_财神_打卡_抽签_集福从2026年2月6日起_20260209_160346.json",
+    "insight_engine_streamlit_reports/deep_search_report_比斯特购物村_财神_打卡_抽签_集福从2026年2月6日起_20260209_151046.md",
+    "insight_engine_streamlit_reports/state_比斯特购物村_财神_打卡_抽签_集福从2026年2月6日起_20260209_151046.json",
+    "insight_engine_streamlit_reports/deep_search_report_比斯特购物村_财神_打卡_抽签_集福从2026年2月5日起_20260209_144220.md",
+    "insight_engine_streamlit_reports/state_比斯特购物村_财神_打卡_抽签_集福从2026年2月5日起_20260209_144220.json",
+    "insight_engine_streamlit_reports/deep_search_report_比斯特_财神_抽签_打卡_20260209_121657.md",
+    "insight_engine_streamlit_reports/state_比斯特_财神_抽签_打卡_20260209_121657.json",
+    "insight_engine_streamlit_reports/deep_search_report_比斯特_财神_20260209_111227.md",
+    "insight_engine_streamlit_reports/state_比斯特_财神_20260209_111227.json",
+    "insight_engine_streamlit_reports/deep_search_report_最近日本的不当言论_20251119_173354.md",
+    "insight_engine_streamlit_reports/state_最近日本的不当言论_20251119_173354.json",
+    "final_reports/final_report__20250827_131630.html",
+    "final_reports/report_state__20250827_131630.json",
+    "query_engine_streamlit_reports/deep_search_report_武汉大学_20250825_180214.md",
+    "query_engine_streamlit_reports/deep_search_report_武汉大学舆情_20250825_104743.md",
+    "query_engine_streamlit_reports/deep_search_report_武汉大学舆情_20250827_123055.md",
+    "query_engine_streamlit_reports/state_武汉大学_20250825_180214.json",
+    "query_engine_streamlit_reports/state_武汉大学舆情_20250825_104743.json",
+    "query_engine_streamlit_reports/state_武汉大学舆情_20250827_123055.json",
+    "media_engine_streamlit_reports/deep_search_report_武汉大学_20250825_175347.md",
+    "media_engine_streamlit_reports/deep_search_report_武汉大学_20250825_180214.md",
+    "media_engine_streamlit_reports/deep_search_report_武汉大学舆情_20250825_105943.md",
+    "media_engine_streamlit_reports/state_武汉大学_20250825_175347.json",
+    "media_engine_streamlit_reports/state_武汉大学_20250825_180214.json",
+    "media_engine_streamlit_reports/state_武汉大学舆情_20250825_105943.json",
+    "insight_engine_streamlit_reports/deep_search_report_武汉大学_20250825_180214.md",
+    "insight_engine_streamlit_reports/deep_search_report_武汉大学舆情_20250824_194529.md",
+    "insight_engine_streamlit_reports/deep_search_report_武汉大学舆情_20250825_110104.md",
+    "insight_engine_streamlit_reports/state_武汉大学_20250825_180214.json",
+    "insight_engine_streamlit_reports/state_武汉大学舆情_20250824_194529.json",
+    "insight_engine_streamlit_reports/state_武汉大学舆情_20250825_110104.json"
+  ],
+  "report_path": "reports/deep_search_report_Analyze_the_current_market_sit_20260804_091016.md",
+  "result_preview": "# 关于'Analyze the current market situation of iPhone 17 as of August 4, 2026. Focus on product lifecycle stage, sales momentum, pricing, carrier and retail subsidies, channel inventory, China versus global market performance, comparison with key competitors, and the likely market trend over the next 1-3 months. Provide a structured conclusion and note uncertainties.'的深度研究报告\n\n---\n\n## Product Lifecycle Stage and Launch Context\n\n## 核心事件概述\nAs of August 4, 2026 — exactly 10 months and 26 days after its official global launch — the iPhone 17 series has entered its early maturity phase within the product lifecycle model, a designation confirmed by Apple’s internal product planning cadence and third-party market analytics (e.g., IDC Q2 2026 Smartphone Tracker). The lineup launched on September 19, 2025 — correcting the earlier misstatement of September 15 — following Apple’s formal ‘Awe Dropping’ keynote event held on Tuesday, September 9, 2025 at 10 a.m. PT (1 p.m. ET / 6 p.m. BST / 7 p.m. CEST) at the Steve Jobs Theater in Apple Park, Cupertino. Pre-orders opened precisely three days later, on Friday, September 12, 2025, aligning with Apple’s consistent historical pattern observed in the iPhone 15 (preorders Sept. 15, launch Sept. 22) and iPhone 16 (preorders Sept. 13, launch Sept. 20) cycles. The full lineup comprises four distinct models: the base iPhone 17 ($799, 6.3-inch Super Retina XDR display, A19 Bionic chip, 256GB entry storage), the ultra-thin iPhone Air ($999, titanium-alloy chassis, 5.6mm thickness — the thinnest iPhone ever shipped, with 'all-day battery life' claim), the mid-tier iPhone 17 Pro ($1,099, A19 Pro chip, 48MP triple-camera system featuring 4x–8x variable periscope zoom, vapor chamber cooling, anti-reflective display), and the flagship iPhone 17 Pro Max ($1,199, same specs plus enhanced thermal management and Ceramic Shield 2 front cover boasting ‘3x better scratch resistance’ than prior generation). Notably, the iPhone 17 Plus was officially discontinued and replaced by the Air variant — a strategic shift validated across nine independent reports including MacRumors, TechRadar, and CNBC, and explicitly confirmed in Apple’s September 9 press release titled “Apple Unveils iPhone 17, iPhone Air, and iPhone 17 Pro.”\n\n## 多方报道分析\nMultiple authoritative sources converge on key launch logistics but diverge subtly on branding nuance and feature attribution. Apple’s official September 9, 2025 press release confirms the ‘Center Stage front camera’ (18MP), ‘48MP Fusion Main’ with optical-quality 2x telephoto, and ‘Ceramic Shield 2’ — details echoed verbatim in AppleInsider, TechRadar, and the Kitsap Sun. However, discrepancies emerge in hardware nomenclature: while Apple’s press materials refer exclusively to ‘iPhone 17’, ‘iPhone Air’, ‘iPhone 17 Pro’, and ‘iPhone 17 Pro Max’, third-party outlets such as GregsGadgets and ZONEofTECH consistently reference an ‘iPhone 17 Air’ — a designation absent from Apple’s official naming in all published press releases and product pages, suggesting it may be a marketing alias rather than an official SKU. Further, rumors about ‘thermal imaging-inspired invite aesthetics’ (orange/aqua/blue palette) were interpreted by Science and Knowledge and AppleInsider as hinting at ‘vapor chamber cooling’ — a feature later confirmed only for Pro/Pro Max models, not the base or Air variants. Crucially, no outlet reported the existence of an ‘iPhone 17 Ultra’ despite repeated hashtag usage (#iPhone17Ultra) in YouTube metadata — indicating social media speculation outpacing official product segmentation.\n\n## 关键数据提取\nTimeline precision is critical: the event occurred on September 9, 2025; preorders commenced September 12, 2025; and retail availability began September 19, 2025 — establishing a 10-day gap between announcement and sale, identical to iPhone 16’s timeline. Storage architecture shifted decisively: 256GB became the new base tier across all models (vs. 128GB on iPhone 16), with 512GB offered as",
+  "error": null,
+  "worker_pid": 30432,
+  "stdout_log": "E:\\BETTAFISH_SSH_4090_RTC\\.mcp_jobs\\20260804_005856_3bfb945e.stdout.log",
+  "stderr_log": "E:\\BETTAFISH_SSH_4090_RTC\\.mcp_jobs\\20260804_005856_3bfb945e.stderr.log",
+  "result_meta": {
+    "returncode": 0,
+    "reports_after_run": [
+      {
+        "path": "reports/deep_search_report_Analyze_the_current_market_sit_20260804_091016.md",
+        "size_bytes": 35487,
+        "modified": "2026-08-04T09:10:16"
+      },
+      {
+        "path": "reports/state_Analyze_the_current_market_sit_20260804_091016.json",
+        "size_bytes": 285938,
+        "modified": "2026-08-04T09:10:16"
+      },
+      {
+        "path": "reports/deep_search_report_Analyze_the_current_market_dis_20260804_090756.md",
+        "size_bytes": 105,
+        "modified": "2026-08-04T09:07:56"
+      },
+      {
+        "path": "reports/state_Analyze_the_current_market_dis_20260804_090756.json",
+        "size_bytes": 23617,
+        "modified": "2026-08-04T09:07:56"
+      },
+      {
+        "path": "reports/deep_search_report_202684_iPhone_17_1-3_20260804_090715.md",
+        "size_bytes": 58262,
+        "modified": "2026-08-04T09:07:15"
+      },
+      {
+        "path": "reports/state_202684_iPhone_17_1-3_20260804_090715.json",
+        "size_bytes": 374287,
+        "modified": "2026-08-04T09:07:15"
+      },
+      {
+        "path": "reports/deep_search_report_202684_iPhone_17_20260804_090222.md",
+        "size_bytes": 40360,
+        "modified": "2026-08-04T09:02:22"
+      },
+      {
+        "path": "reports/state_202684_iPhone_17_20260804_090222.json",
+        "size_bytes": 61225,
+        "modified": "2026-08-04T09:02:22"
+      },
+      {
+        "path": "reports/deep_search_report__2026__8__3_bettafishmcp_2026__20260803_173416.md",
+        "size_bytes": 47078,
+        "modified": "2026-08-03T17:34:16"
+      },
+      {
+        "path": "reports/state__2026__8__3_bettafishmcp_2026__20260803_173416.json",
+        "size_bytes": 330706,
+        "modified": "2026-08-03T17:34:16"
+      }
+    ]
+  }
+}
