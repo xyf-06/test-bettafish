@@ -21,6 +21,7 @@ def _now_iso() -> str:
 class PlatformProcessResult:
     return_code: int
     error: Optional[str] = None
+    log_path: Optional[str] = None
 
 
 class ThreadPoolScheduler:
