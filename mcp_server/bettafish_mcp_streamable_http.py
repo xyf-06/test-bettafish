@@ -30,6 +30,9 @@ try:
 except ImportError:
     from mcp_server.bettafish_async_jobs import DEFAULT_ASYNC_TIMEOUT_SEC, get_job_status, start_engine_job
 
+from mcp_server.tool_registry import lazy_structured_crawl_tools
+from mcp_server.error_codes import StructuredCrawlError
+
 
 DEFAULT_PROTOCOL_VERSION = "2025-03-26"
 SUPPORTED_PROTOCOL_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
@@ -694,6 +697,7 @@ TOOLS = {
         ),
     },
 }
+TOOLS.update(lazy_structured_crawl_tools(lambda: PROJECT_ROOT))
 
 
 def _jsonrpc_error(message: str, request_id: Any = None, code: int = -32603) -> Dict[str, Any]:
@@ -770,6 +774,8 @@ def handle_request(request: Dict[str, Any]) -> Optional[Dict[str, Any]]:
                 result = _tool_response(TOOLS[name]["handler"](args))
             except subprocess.TimeoutExpired:
                 result = _error_text("Tool timed out. Increase timeout_sec or run a smaller task.")
+            except StructuredCrawlError as exc:
+                result = _error_text(f"{exc.code}: {exc}")
             except Exception as exc:
                 if DEBUG:
                     result = _error_text("%s\n%s" % (exc, traceback.format_exc()))

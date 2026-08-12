@@ -253,6 +253,26 @@ class CrawlJobStore:
             "platforms": platforms,
         }
 
+    def request_cancellation(self, crawl_id: str) -> bool:
+        """Persist cancellation intent and report whether this call changed it."""
+
+        with self._transaction() as connection:
+            row = connection.execute(
+                "SELECT cancellation_requested FROM crawl_runs WHERE crawl_id = ?",
+                (crawl_id,),
+            ).fetchone()
+            if row is None:
+                raise KeyError(f"Unknown crawl: {crawl_id}")
+            if bool(row["cancellation_requested"]):
+                return False
+            connection.execute(
+                """UPDATE crawl_runs
+                   SET cancellation_requested = 1, updated_at = ?
+                   WHERE crawl_id = ?""",
+                (_now_iso(), crawl_id),
+            )
+        return True
+
     def list_events(self, crawl_id: str) -> List[Dict[str, Any]]:
         connection = self._connect()
         try:
