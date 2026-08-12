@@ -3,10 +3,60 @@
 from __future__ import annotations
 
 import sqlite3
+import hashlib
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, List
+
+
+class PsutilProcessInspector:
+    def __init__(self):
+        try:
+            import psutil
+        except ImportError as exc:  # pragma: no cover - deployment dependency guard
+            raise RuntimeError("psutil is required for structured process supervision") from exc
+        self.psutil = psutil
+
+    def inspect(self, pid: int):
+        try:
+            process = self.psutil.Process(int(pid))
+            started_at = datetime.fromtimestamp(
+                process.create_time(), timezone.utc
+            ).replace(microsecond=0).isoformat().replace("+00:00", "Z")
+            command = "\0".join(process.cmdline()).encode("utf-8", errors="replace")
+            return ProcessIdentity(
+                pid=int(pid),
+                started_at=started_at,
+                command_fingerprint=hashlib.sha256(command).hexdigest(),
+            )
+        except (self.psutil.Error, OSError):
+            return None
+
+
+class PsutilTreeTerminator:
+    def __init__(self):
+        try:
+            import psutil
+        except ImportError as exc:  # pragma: no cover - deployment dependency guard
+            raise RuntimeError("psutil is required for structured process supervision") from exc
+        self.psutil = psutil
+
+    def terminate_tree(self, pid: int) -> bool:
+        try:
+            parent = self.psutil.Process(int(pid))
+            processes = parent.children(recursive=True) + [parent]
+            for process in reversed(processes):
+                process.terminate()
+            _, alive = self.psutil.wait_procs(processes, timeout=10)
+            for process in alive:
+                process.kill()
+            _, alive = self.psutil.wait_procs(alive, timeout=5)
+            return not alive
+        except self.psutil.NoSuchProcess:
+            return True
+        except (self.psutil.Error, OSError):
+            return False
 
 
 _OWNERSHIP = frozenset({"owned", "borrowed"})

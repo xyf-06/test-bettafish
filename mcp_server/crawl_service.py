@@ -102,4 +102,6 @@ class CrawlService:
 
 
 def default_crawl_service(project_root: Path) -> CrawlService:
-    return CrawlService(CrawlJobStore(Path(project_root) / ".bettafish" / "crawl_jobs.sqlite3"))
+    from .runtime_factory import build_crawl_service
+
+    return build_crawl_service(project_root)
