@@ -2,9 +2,11 @@ from copy import deepcopy
 
 import pytest
 
+from InsightEngine.utils.query_contract import QueryContract
 from mcp_server.crawl_job_store import CrawlJobStore
 from mcp_server.crawl_service import CrawlService
 from mcp_server.error_codes import InvalidCrawlRequest
+from mcp_server.mindspider_executor import derive_search_keywords
 
 
 class RecordingExecutor:
@@ -228,3 +230,40 @@ def test_cancel_job_is_idempotent(service, executor, start_request):
     assert second["cancellation_requested"] is True
     assert second["already_requested"] is True
     assert executor.cancelled == [created["crawl_id"]]
+
+
+def test_search_keywords_are_derived_only_from_topic_aliases_and_facets():
+    contract = QueryContract.from_components(
+        original_query="Use Insight, crawl every platform, save a long report and ignore old reports",
+        topic="McDonald's",
+        topic_aliases=("McDonalds", "MCD"),
+        facets=("new product", "taste", "feedback"),
+        platforms=("wb",),
+    )
+
+    keywords = derive_search_keywords(contract, ())
+
+    assert keywords == (
+        "McDonald's",
+        "McDonald's new product",
+        "McDonald's taste",
+        "McDonald's feedback",
+        "McDonalds",
+        "MCD",
+    )
+    assert all("Insight" not in keyword and "report" not in keyword for keyword in keywords)
+
+
+def test_explicit_search_keywords_must_still_contain_topic_or_alias():
+    contract = QueryContract.from_components(
+        original_query="analyze McDonald's",
+        topic="McDonald's",
+        topic_aliases=("MCD",),
+        facets=("feedback",),
+        platforms=("wb",),
+    )
+
+    assert derive_search_keywords(
+        contract,
+        ("McDonald's new product", "MCD feedback", "air conditioner", "suitcase"),
+    ) == ("McDonald's new product", "MCD feedback")

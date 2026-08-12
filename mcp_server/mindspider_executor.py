@@ -18,6 +18,39 @@ def _invalid(message: str) -> InvalidCrawlRequest:
     return InvalidCrawlRequest(INVALID_QUERY_CONTRACT, message)
 
 
+def derive_search_keywords(contract, explicit_keywords=()) -> Tuple[str, ...]:
+    """Build bounded crawl terms without consulting the original task prompt."""
+
+    anchors = _dedupe_terms((contract.topic, *contract.topic_aliases))
+    if explicit_keywords:
+        anchored = []
+        folded_anchors = tuple(anchor.casefold() for anchor in anchors)
+        for keyword in _dedupe_terms(explicit_keywords):
+            folded_keyword = keyword.casefold()
+            if any(anchor in folded_keyword for anchor in folded_anchors):
+                anchored.append(keyword)
+        return tuple(anchored[:MAX_KEYWORDS])
+
+    candidates = [contract.topic]
+    candidates.extend(
+        f"{contract.topic} {facet}" for facet in contract.facets if str(facet).strip()
+    )
+    candidates.extend(contract.topic_aliases)
+    return _dedupe_terms(candidates)[:MAX_KEYWORDS]
+
+
+def _dedupe_terms(values) -> Tuple[str, ...]:
+    result = []
+    seen = set()
+    for value in values:
+        term = " ".join(str(value or "").split())
+        key = term.casefold()
+        if term and key not in seen:
+            seen.add(key)
+            result.append(term)
+    return tuple(result)
+
+
 @dataclass(frozen=True)
 class MindSpiderCommand:
     python_executable: Path
