@@ -1,0 +1,272 @@
+"""Transactional local control-plane storage for structured crawl jobs."""
+
+from __future__ import annotations
+
+import json
+import sqlite3
+import uuid
+from contextlib import contextmanager
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any, Dict, Iterator, List, Optional
+
+from InsightEngine.utils.query_contract import QueryContract
+
+from .platform_status import aggregate_crawl_status, transition_platform_state
+
+
+class OutOfOrderEvent(ValueError):
+    pass
+
+
+_COUNT_FIELDS = frozenset(
+    {
+        "matched_count",
+        "fetched_count",
+        "persisted_count",
+        "linked_count",
+        "accepted_count",
+        "rejected_count",
+        "duplicate_count",
+    }
+)
+_TEXT_FIELDS = frozenset({"login_state", "error_code", "error_message", "heartbeat_at"})
+
+
+def _now_iso() -> str:
+    return datetime.now(timezone.utc).replace(microsecond=0).isoformat().replace("+00:00", "Z")
+
+
+class CrawlJobStore:
+    def __init__(self, path: Path):
+        self.path = Path(path)
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        self._initialize()
+
+    def _connect(self) -> sqlite3.Connection:
+        connection = sqlite3.connect(str(self.path), timeout=5.0)
+        connection.row_factory = sqlite3.Row
+        connection.execute("PRAGMA foreign_keys = ON")
+        connection.execute("PRAGMA busy_timeout = 5000")
+        return connection
+
+    @contextmanager
+    def _transaction(self) -> Iterator[sqlite3.Connection]:
+        connection = self._connect()
+        try:
+            connection.execute("BEGIN IMMEDIATE")
+            yield connection
+            connection.commit()
+        except Exception:
+            connection.rollback()
+            raise
+        finally:
+            connection.close()
+
+    def _initialize(self) -> None:
+        with self._connect() as connection:
+            connection.execute("PRAGMA journal_mode = WAL")
+            connection.executescript(
+                """
+                CREATE TABLE IF NOT EXISTS crawl_runs (
+                    crawl_id TEXT PRIMARY KEY,
+                    contract_id TEXT NOT NULL,
+                    contract_version INTEGER NOT NULL,
+                    contract_json TEXT NOT NULL,
+                    cancellation_requested INTEGER NOT NULL DEFAULT 0,
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS crawl_platform_runs (
+                    crawl_id TEXT NOT NULL,
+                    platform TEXT NOT NULL,
+                    state TEXT NOT NULL,
+                    login_state TEXT NOT NULL DEFAULT 'unknown',
+                    matched_count INTEGER NOT NULL DEFAULT 0,
+                    fetched_count INTEGER NOT NULL DEFAULT 0,
+                    persisted_count INTEGER NOT NULL DEFAULT 0,
+                    linked_count INTEGER NOT NULL DEFAULT 0,
+                    accepted_count INTEGER NOT NULL DEFAULT 0,
+                    rejected_count INTEGER NOT NULL DEFAULT 0,
+                    duplicate_count INTEGER NOT NULL DEFAULT 0,
+                    error_code TEXT,
+                    error_message TEXT,
+                    heartbeat_at TEXT,
+                    updated_at TEXT NOT NULL,
+                    PRIMARY KEY (crawl_id, platform),
+                    FOREIGN KEY (crawl_id) REFERENCES crawl_runs(crawl_id) ON DELETE CASCADE
+                );
+                CREATE TABLE IF NOT EXISTS crawl_events (
+                    event_id TEXT PRIMARY KEY,
+                    crawl_id TEXT NOT NULL,
+                    platform TEXT NOT NULL,
+                    sequence INTEGER NOT NULL,
+                    event_type TEXT NOT NULL,
+                    payload_json TEXT NOT NULL,
+                    occurred_at TEXT NOT NULL,
+                    recorded_at TEXT NOT NULL,
+                    UNIQUE (crawl_id, platform, sequence),
+                    FOREIGN KEY (crawl_id, platform)
+                        REFERENCES crawl_platform_runs(crawl_id, platform) ON DELETE CASCADE
+                );
+                CREATE INDEX IF NOT EXISTS idx_crawl_events_job
+                    ON crawl_events(crawl_id, platform, sequence);
+                """
+            )
+
+    def create_crawl(
+        self,
+        contract: QueryContract,
+        *,
+        crawl_id: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        crawl_id = crawl_id or f"crawl_{uuid.uuid4().hex}"
+        now = _now_iso()
+        contract_json = json.dumps(contract.semantic_payload(), ensure_ascii=False, sort_keys=True)
+        platforms = sorted(set(contract.platforms))
+        if not platforms:
+            raise ValueError("QueryContract must select at least one platform")
+        with self._transaction() as connection:
+            connection.execute(
+                """INSERT INTO crawl_runs
+                   (crawl_id, contract_id, contract_version, contract_json, created_at, updated_at)
+                   VALUES (?, ?, ?, ?, ?, ?)""",
+                (
+                    crawl_id,
+                    contract.contract_id,
+                    contract.contract_version,
+                    contract_json,
+                    now,
+                    now,
+                ),
+            )
+            connection.executemany(
+                """INSERT INTO crawl_platform_runs
+                   (crawl_id, platform, state, updated_at) VALUES (?, ?, 'queued', ?)""",
+                ((crawl_id, platform, now) for platform in platforms),
+            )
+        return self.get_crawl(crawl_id)
+
+    def append_event(
+        self,
+        crawl_id: str,
+        platform: str,
+        *,
+        event_id: str,
+        sequence: int,
+        event_type: str,
+        payload: Dict[str, Any],
+        occurred_at: Optional[str] = None,
+    ) -> bool:
+        with self._transaction() as connection:
+            if connection.execute(
+                "SELECT 1 FROM crawl_events WHERE event_id = ?", (event_id,)
+            ).fetchone():
+                return False
+            row = connection.execute(
+                """SELECT MAX(sequence) AS sequence FROM crawl_events
+                   WHERE crawl_id = ? AND platform = ?""",
+                (crawl_id, platform),
+            ).fetchone()
+            latest = row["sequence"] if row else None
+            if latest is not None and int(sequence) <= int(latest):
+                raise OutOfOrderEvent(
+                    f"Event sequence {sequence} does not follow {latest} for {crawl_id}/{platform}"
+                )
+            now = _now_iso()
+            connection.execute(
+                """INSERT INTO crawl_events
+                   (event_id, crawl_id, platform, sequence, event_type, payload_json,
+                    occurred_at, recorded_at)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
+                (
+                    event_id,
+                    crawl_id,
+                    platform,
+                    int(sequence),
+                    event_type,
+                    json.dumps(payload or {}, ensure_ascii=False, sort_keys=True),
+                    occurred_at or now,
+                    now,
+                ),
+            )
+        return True
+
+    def update_platform(self, crawl_id: str, platform: str, **changes: Any) -> Dict[str, Any]:
+        unknown = set(changes) - _COUNT_FIELDS - _TEXT_FIELDS - {"state"}
+        if unknown:
+            raise ValueError(f"Unsupported platform fields: {sorted(unknown)}")
+        with self._transaction() as connection:
+            current = connection.execute(
+                "SELECT * FROM crawl_platform_runs WHERE crawl_id = ? AND platform = ?",
+                (crawl_id, platform),
+            ).fetchone()
+            if current is None:
+                raise KeyError(f"Unknown crawl platform: {crawl_id}/{platform}")
+            assignments: List[str] = []
+            values: List[Any] = []
+            if "state" in changes:
+                changes["state"] = transition_platform_state(current["state"], changes["state"])
+            for field, value in changes.items():
+                if field in _COUNT_FIELDS:
+                    value = max(0, int(value))
+                assignments.append(f"{field} = ?")
+                values.append(value)
+            assignments.append("updated_at = ?")
+            values.append(_now_iso())
+            values.extend((crawl_id, platform))
+            connection.execute(
+                f"UPDATE crawl_platform_runs SET {', '.join(assignments)} "
+                "WHERE crawl_id = ? AND platform = ?",
+                values,
+            )
+            connection.execute(
+                "UPDATE crawl_runs SET updated_at = ? WHERE crawl_id = ?",
+                (_now_iso(), crawl_id),
+            )
+        return self.get_crawl(crawl_id)
+
+    def get_crawl(self, crawl_id: str) -> Dict[str, Any]:
+        connection = self._connect()
+        try:
+            run = connection.execute(
+                "SELECT * FROM crawl_runs WHERE crawl_id = ?", (crawl_id,)
+            ).fetchone()
+            if run is None:
+                raise KeyError(f"Unknown crawl: {crawl_id}")
+            platform_rows = connection.execute(
+                """SELECT * FROM crawl_platform_runs WHERE crawl_id = ?
+                   ORDER BY platform""",
+                (crawl_id,),
+            ).fetchall()
+        finally:
+            connection.close()
+        platforms = [dict(row) for row in platform_rows]
+        return {
+            "crawl_id": run["crawl_id"],
+            "contract_id": run["contract_id"],
+            "contract_version": run["contract_version"],
+            "status": aggregate_crawl_status(platforms),
+            "cancellation_requested": bool(run["cancellation_requested"]),
+            "created_at": run["created_at"],
+            "updated_at": run["updated_at"],
+            "platforms": platforms,
+        }
+
+    def list_events(self, crawl_id: str) -> List[Dict[str, Any]]:
+        connection = self._connect()
+        try:
+            rows = connection.execute(
+                """SELECT * FROM crawl_events WHERE crawl_id = ?
+                   ORDER BY platform, sequence""",
+                (crawl_id,),
+            ).fetchall()
+        finally:
+            connection.close()
+        result = []
+        for row in rows:
+            item = dict(row)
+            item["payload"] = json.loads(item.pop("payload_json"))
+            result.append(item)
+        return result
+

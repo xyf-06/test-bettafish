@@ -1,0 +1,85 @@
+import sqlite3
+
+import pytest
+
+from InsightEngine.utils.query_contract import QueryContract
+from mcp_server.crawl_job_store import CrawlJobStore, OutOfOrderEvent
+
+
+@pytest.fixture
+def store(tmp_path):
+    return CrawlJobStore(tmp_path / "crawl-jobs.sqlite3")
+
+
+@pytest.fixture
+def contract():
+    return QueryContract.from_components(
+        original_query="analyze Acme feedback",
+        topic="Acme",
+        topic_aliases=("ACME",),
+        facets=("feedback",),
+        platforms=("wb", "bili"),
+    )
+
+
+def test_create_crawl_persists_contract_and_independent_platform_rows(store, contract):
+    created = store.create_crawl(contract, crawl_id="crawl-1")
+    snapshot = store.get_crawl("crawl-1")
+
+    assert created["crawl_id"] == "crawl-1"
+    assert snapshot["contract_id"] == contract.contract_id
+    assert snapshot["status"] == "queued"
+    assert [row["platform"] for row in snapshot["platforms"]] == ["bili", "wb"]
+    assert {row["state"] for row in snapshot["platforms"]} == {"queued"}
+
+
+def test_append_event_is_idempotent_and_rejects_out_of_order_sequence(store, contract):
+    store.create_crawl(contract, crawl_id="crawl-1")
+
+    assert store.append_event(
+        "crawl-1", "wb", event_id="event-1", sequence=1,
+        event_type="login_probe_started", payload={"attempt": 1},
+    ) is True
+    assert store.append_event(
+        "crawl-1", "wb", event_id="event-1", sequence=1,
+        event_type="login_probe_started", payload={"attempt": 1},
+    ) is False
+    with pytest.raises(OutOfOrderEvent):
+        store.append_event(
+            "crawl-1", "wb", event_id="event-0", sequence=0,
+            event_type="created", payload={},
+        )
+
+    assert len(store.list_events("crawl-1")) == 1
+
+
+def test_platform_updates_are_isolated_and_aggregate_partial_success(store, contract):
+    store.create_crawl(contract, crawl_id="crawl-1")
+    for target in ("probing_login", "authenticated", "crawling", "verifying", "completed"):
+        store.update_platform("crawl-1", "wb", state=target)
+    store.update_platform("crawl-1", "wb", accepted_count=4, linked_count=5)
+    store.update_platform("crawl-1", "bili", state="probing_login")
+    store.update_platform("crawl-1", "bili", state="failed", error_code="LOGIN_REQUIRED")
+
+    snapshot = store.get_crawl("crawl-1")
+    by_platform = {row["platform"]: row for row in snapshot["platforms"]}
+
+    assert snapshot["status"] == "partial_success"
+    assert by_platform["wb"]["accepted_count"] == 4
+    assert by_platform["bili"]["accepted_count"] == 0
+    assert by_platform["bili"]["error_code"] == "LOGIN_REQUIRED"
+
+
+def test_get_crawl_is_read_only(store, contract):
+    store.create_crawl(contract, crawl_id="crawl-1")
+    before = sqlite3.connect(store.path).execute(
+        "SELECT updated_at FROM crawl_runs WHERE crawl_id = ?", ("crawl-1",)
+    ).fetchone()[0]
+
+    store.get_crawl("crawl-1")
+    store.get_crawl("crawl-1")
+
+    after = sqlite3.connect(store.path).execute(
+        "SELECT updated_at FROM crawl_runs WHERE crawl_id = ?", ("crawl-1",)
+    ).fetchone()[0]
+    assert after == before
