@@ -55,6 +55,14 @@ class RecordingSupervisor:
         return {"terminated": [321], "borrowed": [], "mismatched": [], "failed": []}
 
 
+class RecordingJobManager:
+    def __init__(self):
+        self.assigned = []
+
+    def assign(self, crawl_id, pid):
+        self.assigned.append((crawl_id, pid))
+
+
 def _command(tmp_path, cookie="session=secret"):
     return MindSpiderCommand(
         python_executable=Path("python.exe"),
@@ -97,6 +105,23 @@ def test_runner_registers_owned_process_and_redacts_secrets_from_log(tmp_path):
     assert "session=secret" not in log_text
     assert "db-secret" not in log_text
     assert "<redacted>" in log_text
+
+
+def test_runner_assigns_owned_process_to_platform_job_object(tmp_path):
+    process = FakeProcess()
+    manager = RecordingJobManager()
+    runner = MindSpiderProcessRunner(
+        RecordingSupervisor(),
+        inspector=StaticInspector(ProcessIdentity(321, "2026-08-12T10:00:00Z", "fp")),
+        popen_factory=RecordingPopenFactory(process),
+        logs_root=tmp_path / "logs",
+        base_environment={},
+        job_manager=manager,
+    )
+
+    runner.run(_command(tmp_path), timeout_sec=5, crawl_id="crawl-1")
+
+    assert manager.assigned == [("crawl-1", 321)]
 
 
 def test_runner_timeout_cancels_only_the_registered_crawl(tmp_path):

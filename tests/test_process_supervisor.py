@@ -22,7 +22,12 @@ class RecordingTerminator:
 
 
 def _identity(pid=101, *, started_at="2026-08-12T10:00:00Z", fingerprint="abc"):
-    return ProcessIdentity(pid=pid, started_at=started_at, command_fingerprint=fingerprint)
+    return ProcessIdentity(
+        pid=pid,
+        started_at=started_at,
+        command_fingerprint=fingerprint,
+        parent_pid=55,
+    )
 
 
 def test_borrowed_process_is_recorded_but_never_terminated(tmp_path):
@@ -136,3 +141,4 @@ def test_process_ledger_has_unique_identity_per_crawl_platform_role(tmp_path):
     connection.close()
 
     assert any(row[1] == "uq_crawl_process_identity" and row[2] == 1 for row in indexes)
+    assert supervisor.list_processes("crawl-1")[0]["parent_pid"] == 55

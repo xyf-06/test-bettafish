@@ -59,7 +59,8 @@ class MindSpiderBackgroundExecutor:
     def cancel(self, crawl_id):
         cancel = getattr(self.process_runner, "cancel", None)
         if cancel is not None:
-            cancel(crawl_id)
+            return cancel(crawl_id)
+        return None
 
     def run_platform(self, crawl_id, contract, platform, options: Mapping[str, Any]):
         started_at = _now_iso()

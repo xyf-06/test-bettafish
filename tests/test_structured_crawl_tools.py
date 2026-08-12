@@ -21,6 +21,12 @@ class RecordingExecutor:
         self.cancelled.append(crawl_id)
 
 
+class FailingCleanupExecutor(RecordingExecutor):
+    def cancel(self, crawl_id):
+        super().cancel(crawl_id)
+        return {"terminated": [], "borrowed": [], "mismatched": [], "failed": [321]}
+
+
 class StaticLoginProbe:
     def __init__(self, states=None):
         self.states = states or {}
@@ -230,6 +236,17 @@ def test_cancel_job_is_idempotent(service, executor, start_request):
     assert second["cancellation_requested"] is True
     assert second["already_requested"] is True
     assert executor.cancelled == [created["crawl_id"]]
+
+
+def test_cancel_job_reports_process_cleanup_failure(tmp_path, start_request):
+    executor = FailingCleanupExecutor()
+    service = CrawlService(CrawlJobStore(tmp_path / "jobs.sqlite3"), executor=executor)
+    created = service.start_crawl(start_request)
+
+    with pytest.raises(InvalidCrawlRequest) as exc_info:
+        service.cancel_job({"crawl_id": created["crawl_id"]})
+
+    assert exc_info.value.code == "PROCESS_CLEANUP_FAILED"
 
 
 def test_search_keywords_are_derived_only_from_topic_aliases_and_facets():

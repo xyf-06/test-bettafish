@@ -26,12 +26,14 @@ class MindSpiderProcessRunner:
         popen_factory=subprocess.Popen,
         logs_root: Path,
         base_environment: Optional[Mapping[str, str]] = None,
+        job_manager: Optional[Any] = None,
     ):
         self.supervisor = supervisor
         self.inspector = inspector
         self.popen_factory = popen_factory
         self.logs_root = Path(logs_root)
         self.base_environment = dict(os.environ if base_environment is None else base_environment)
+        self.job_manager = job_manager
 
     def run(self, command: MindSpiderCommand, *, timeout_sec: int, crawl_id: str):
         argv = command.argv()
@@ -59,6 +61,8 @@ class MindSpiderProcessRunner:
             if identity is None:
                 process.kill()
                 raise RuntimeError(f"Could not verify process identity for PID {process.pid}")
+            if self.job_manager is not None:
+                self.job_manager.assign(crawl_id, process.pid)
             self.supervisor.register(
                 crawl_id,
                 command.platform,

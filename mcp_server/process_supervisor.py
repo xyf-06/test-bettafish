@@ -29,6 +29,7 @@ class PsutilProcessInspector:
                 pid=int(pid),
                 started_at=started_at,
                 command_fingerprint=hashlib.sha256(command).hexdigest(),
+                parent_pid=process.ppid(),
             )
         except (self.psutil.Error, OSError):
             return None
@@ -71,6 +72,7 @@ class ProcessIdentity:
     pid: int
     started_at: str
     command_fingerprint: str
+    parent_pid: int | None = None
 
 
 class ProcessSupervisor:
@@ -102,6 +104,7 @@ class ProcessSupervisor:
                     crawl_id TEXT NOT NULL,
                     platform TEXT NOT NULL,
                     pid INTEGER NOT NULL,
+                    parent_pid INTEGER,
                     started_at TEXT NOT NULL,
                     command_fingerprint TEXT NOT NULL,
                     ownership TEXT NOT NULL,
@@ -116,6 +119,12 @@ class ProcessSupervisor:
                     ON crawl_processes(crawl_id, cleanup_status);
                 """
             )
+            columns = {
+                row["name"]
+                for row in connection.execute("PRAGMA table_info(crawl_processes)").fetchall()
+            }
+            if "parent_pid" not in columns:
+                connection.execute("ALTER TABLE crawl_processes ADD COLUMN parent_pid INTEGER")
 
     def register(
         self,
@@ -133,13 +142,14 @@ class ProcessSupervisor:
         with self._connection_factory() as connection:
             connection.execute(
                 """INSERT OR IGNORE INTO crawl_processes
-                   (crawl_id, platform, pid, started_at, command_fingerprint,
+                   (crawl_id, platform, pid, parent_pid, started_at, command_fingerprint,
                     ownership, process_role, registered_at)
-                   VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)""",
                 (
                     crawl_id,
                     platform,
                     int(identity.pid),
+                    identity.parent_pid,
                     identity.started_at,
                     identity.command_fingerprint,
                     ownership,

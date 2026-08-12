@@ -19,6 +19,7 @@ from .mindspider_worker import MindSpiderBackgroundExecutor
 from .process_supervisor import ProcessSupervisor, PsutilProcessInspector, PsutilTreeTerminator
 from .platform_login import PlatformLoginCoordinator
 from .sqlalchemy_evidence import SqlAlchemyEvidenceRepository, SqlAlchemyEvidenceVerifier
+from .windows_job_object import WindowsJobObjectManager
 
 
 _TRUE_VALUES = frozenset({"1", "true", "yes", "on"})
@@ -92,6 +93,7 @@ def build_crawl_service(
             supervisor,
             inspector=inspector,
             logs_root=state_root / "crawl_logs",
+            job_manager=WindowsJobObjectManager() if os.name == "nt" else None,
         )
 
     executor = MindSpiderBackgroundExecutor(

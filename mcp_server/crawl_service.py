@@ -7,7 +7,7 @@ from typing import Any, Dict, Mapping, Optional
 
 from .crawl_contracts import require_crawl_id, parse_start_crawl_request, validate_platform
 from .crawl_job_store import CrawlJobStore
-from .error_codes import LOGIN_INDETERMINATE, InvalidCrawlRequest
+from .error_codes import LOGIN_INDETERMINATE, PROCESS_CLEANUP_FAILED, InvalidCrawlRequest
 
 
 PUBLIC_LOGIN_STATES = frozenset({"authenticated", "unauthenticated", "indeterminate"})
@@ -92,12 +92,19 @@ class CrawlService:
     def cancel_job(self, arguments: Mapping[str, Any]) -> Dict[str, Any]:
         crawl_id = require_crawl_id(arguments)
         newly_requested = self.store.request_cancellation(crawl_id)
+        cleanup = None
         if newly_requested:
-            self.executor.cancel(crawl_id)
+            cleanup = self.executor.cancel(crawl_id)
+            if cleanup and (cleanup.get("failed") or cleanup.get("mismatched")):
+                raise InvalidCrawlRequest(
+                    PROCESS_CLEANUP_FAILED,
+                    f"Process cleanup could not be verified for {crawl_id}",
+                )
         return {
             "crawl_id": crawl_id,
             "cancellation_requested": True,
             "already_requested": not newly_requested,
+            "cleanup": cleanup,
         }
 
 
