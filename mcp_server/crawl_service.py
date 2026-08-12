@@ -50,6 +50,7 @@ class CrawlService:
         created = self.store.create_crawl(contract)
         self.executor.start(created["crawl_id"], contract, options)
         return {
+            "job_id": created["job_id"],
             "crawl_id": created["crawl_id"],
             "contract_id": created["contract_id"],
             "status": created["status"],

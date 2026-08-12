@@ -70,6 +70,7 @@ class CrawlJobStore:
                 """
                 CREATE TABLE IF NOT EXISTS crawl_runs (
                     crawl_id TEXT PRIMARY KEY,
+                    job_id TEXT NOT NULL,
                     contract_id TEXT NOT NULL,
                     contract_version INTEGER NOT NULL,
                     contract_json TEXT NOT NULL,
@@ -113,14 +114,28 @@ class CrawlJobStore:
                     ON crawl_events(crawl_id, platform, sequence);
                 """
             )
+            columns = {
+                row["name"]
+                for row in connection.execute("PRAGMA table_info(crawl_runs)").fetchall()
+            }
+            if "job_id" not in columns:
+                connection.execute("ALTER TABLE crawl_runs ADD COLUMN job_id TEXT")
+                connection.execute(
+                    "UPDATE crawl_runs SET job_id = 'job_legacy_' || crawl_id WHERE job_id IS NULL"
+                )
+            connection.execute(
+                "CREATE UNIQUE INDEX IF NOT EXISTS uq_crawl_runs_job_id ON crawl_runs(job_id)"
+            )
 
     def create_crawl(
         self,
         contract: QueryContract,
         *,
         crawl_id: Optional[str] = None,
+        job_id: Optional[str] = None,
     ) -> Dict[str, Any]:
         crawl_id = crawl_id or f"crawl_{uuid.uuid4().hex}"
+        job_id = job_id or f"job_{uuid.uuid4().hex}"
         now = _now_iso()
         contract_json = json.dumps(contract.semantic_payload(), ensure_ascii=False, sort_keys=True)
         platforms = sorted(set(contract.platforms))
@@ -129,10 +144,12 @@ class CrawlJobStore:
         with self._transaction() as connection:
             connection.execute(
                 """INSERT INTO crawl_runs
-                   (crawl_id, contract_id, contract_version, contract_json, created_at, updated_at)
-                   VALUES (?, ?, ?, ?, ?, ?)""",
+                   (crawl_id, job_id, contract_id, contract_version, contract_json,
+                    created_at, updated_at)
+                   VALUES (?, ?, ?, ?, ?, ?, ?)""",
                 (
                     crawl_id,
+                    job_id,
                     contract.contract_id,
                     contract.contract_version,
                     contract_json,
@@ -243,6 +260,7 @@ class CrawlJobStore:
             connection.close()
         platforms = [dict(row) for row in platform_rows]
         return {
+            "job_id": run["job_id"],
             "crawl_id": run["crawl_id"],
             "contract_id": run["contract_id"],
             "contract_version": run["contract_version"],
