@@ -61,6 +61,14 @@ class FakeEvidenceVerifier:
         )
 
 
+class RecordingReportPublisher:
+    def __init__(self):
+        self.calls = []
+
+    def publish(self, crawl_id):
+        self.calls.append(crawl_id)
+
+
 def _contract(platforms=("wb", "bili")):
     return QueryContract.from_components(
         original_query="Use Insight to crawl every platform and save a report",
@@ -71,7 +79,15 @@ def _contract(platforms=("wb", "bili")):
     )
 
 
-def _executor(tmp_path, *, scheduler=None, runner=None, verifier=None, login_probe=None):
+def _executor(
+    tmp_path,
+    *,
+    scheduler=None,
+    runner=None,
+    verifier=None,
+    login_probe=None,
+    report_publisher=None,
+):
     store = CrawlJobStore(tmp_path / "jobs.sqlite3")
     executor = MindSpiderBackgroundExecutor(
         store,
@@ -81,6 +97,7 @@ def _executor(tmp_path, *, scheduler=None, runner=None, verifier=None, login_pro
         evidence_verifier=verifier or FakeEvidenceVerifier(),
         python_executable="python.exe",
         media_crawler_root=tmp_path / "MediaCrawler",
+        report_publisher=report_publisher,
     )
     return store, executor
 
@@ -179,3 +196,32 @@ def test_interactive_login_runs_the_platform_process_inside_serialized_coordinat
     assert coordinator.calls == [("wb", "crawl-1")]
     assert len(runner.commands) == 1
     assert store.get_crawl("crawl-1")["platforms"][0]["state"] == "empty"
+
+
+def test_last_terminal_platform_publishes_report_once_when_evidence_exists(tmp_path):
+    publisher = RecordingReportPublisher()
+    verifier = FakeEvidenceVerifier(
+        {"wb": {"matched_count": 1, "linked_count": 1, "accepted_count": 1}}
+    )
+    store, executor = _executor(
+        tmp_path, verifier=verifier, report_publisher=publisher
+    )
+    contract = _contract()
+    store.create_crawl(contract, crawl_id="crawl-1")
+
+    executor.run_platform("crawl-1", contract, "wb", {"keywords": ()})
+    assert publisher.calls == []
+    executor.run_platform("crawl-1", contract, "bili", {"keywords": ()})
+
+    assert publisher.calls == ["crawl-1"]
+
+
+def test_terminal_empty_crawl_does_not_publish_report(tmp_path):
+    publisher = RecordingReportPublisher()
+    store, executor = _executor(tmp_path, report_publisher=publisher)
+    contract = _contract(("wb",))
+    store.create_crawl(contract, crawl_id="crawl-1")
+
+    executor.run_platform("crawl-1", contract, "wb", {"keywords": ()})
+
+    assert publisher.calls == []

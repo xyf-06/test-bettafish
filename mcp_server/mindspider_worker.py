@@ -41,6 +41,7 @@ class MindSpiderBackgroundExecutor:
         login_probe: Any,
         process_runner: Any,
         evidence_verifier: Any,
+        report_publisher: Optional[Any] = None,
         python_executable: Any,
         media_crawler_root: Path,
     ):
@@ -49,6 +50,7 @@ class MindSpiderBackgroundExecutor:
         self.login_probe = login_probe
         self.process_runner = process_runner
         self.evidence_verifier = evidence_verifier
+        self.report_publisher = report_publisher
         self.python_executable = Path(python_executable)
         self.media_crawler_root = Path(media_crawler_root)
 
@@ -156,6 +158,7 @@ class MindSpiderBackgroundExecutor:
                 state="completed" if accepted_count > 0 else "empty",
                 **count_fields,
             )
+            self._publish_if_ready(crawl_id)
         except subprocess.TimeoutExpired:
             self.store.update_platform(
                 crawl_id,
@@ -174,3 +177,12 @@ class MindSpiderBackgroundExecutor:
                     error_code="CRAWLER_PROCESS_FAILED",
                     error_message=str(exc),
                 )
+
+    def _publish_if_ready(self, crawl_id: str) -> None:
+        if self.report_publisher is None:
+            return
+        snapshot = self.store.get_crawl(crawl_id)
+        if snapshot.get("report_binding") is not None:
+            return
+        if snapshot["status"] in {"completed", "partial_success"}:
+            self.report_publisher.publish(crawl_id)

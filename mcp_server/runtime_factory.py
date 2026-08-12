@@ -20,6 +20,7 @@ from .process_supervisor import ProcessSupervisor, PsutilProcessInspector, Psuti
 from .platform_login import PlatformLoginCoordinator
 from .sqlalchemy_evidence import SqlAlchemyEvidenceRepository, SqlAlchemyEvidenceVerifier
 from .windows_job_object import WindowsJobObjectManager
+from .crawl_reports import StructuredCrawlReportService
 
 
 _TRUE_VALUES = frozenset({"1", "true", "yes", "on"})
@@ -74,6 +75,11 @@ def build_crawl_service(
     evidence_repository = SqlAlchemyEvidenceRepository(content_engine)
     evidence_repository.initialize_schema()
     evidence_verifier = SqlAlchemyEvidenceVerifier(store, evidence_repository)
+    report_publisher = StructuredCrawlReportService(
+        store,
+        evidence_repository,
+        reports_root=state_root / "crawl_reports",
+    )
 
     login_probe = dependencies.login_probe or PlatformLoginCoordinator(
         {
@@ -101,6 +107,7 @@ def build_crawl_service(
         login_probe=login_probe,
         process_runner=process_runner,
         evidence_verifier=evidence_verifier,
+        report_publisher=report_publisher,
         python_executable=dependencies.python_executable or Path(sys.executable),
         media_crawler_root=(
             project_root / "MindSpider" / "DeepSentimentCrawling" / "MediaCrawler"

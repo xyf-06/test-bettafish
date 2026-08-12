@@ -114,6 +114,15 @@ class CrawlJobStore:
                 );
                 CREATE INDEX IF NOT EXISTS idx_crawl_events_job
                     ON crawl_events(crawl_id, platform, sequence);
+                CREATE TABLE IF NOT EXISTS crawl_report_bindings (
+                    crawl_id TEXT PRIMARY KEY,
+                    job_id TEXT NOT NULL,
+                    contract_id TEXT NOT NULL,
+                    report_path TEXT NOT NULL UNIQUE,
+                    evidence_ids_json TEXT NOT NULL,
+                    generated_at TEXT NOT NULL,
+                    FOREIGN KEY (crawl_id) REFERENCES crawl_runs(crawl_id) ON DELETE CASCADE
+                );
                 """
             )
             columns = {
@@ -332,7 +341,7 @@ class CrawlJobStore:
                 if age > int(stale_after_sec):
                     row["stored_state"] = row["state"]
                     row["state"] = "stale"
-        return {
+        result = {
             "job_id": run["job_id"],
             "crawl_id": run["crawl_id"],
             "contract_id": run["contract_id"],
@@ -343,6 +352,10 @@ class CrawlJobStore:
             "updated_at": run["updated_at"],
             "platforms": platforms,
         }
+        binding = self.get_report_binding(crawl_id)
+        if binding is not None:
+            result["report_binding"] = binding
+        return result
 
     def list_crawl_ids(self) -> List[str]:
         with self._connect() as connection:
@@ -350,6 +363,60 @@ class CrawlJobStore:
                 "SELECT crawl_id FROM crawl_runs ORDER BY created_at, crawl_id"
             ).fetchall()
         return [str(row["crawl_id"]) for row in rows]
+
+    def bind_report(
+        self,
+        crawl_id: str,
+        *,
+        job_id: str,
+        contract_id: str,
+        report_path: str,
+        evidence_ids: List[str],
+        generated_at: str,
+    ) -> Dict[str, Any]:
+        with self._transaction() as connection:
+            run = connection.execute(
+                "SELECT job_id, contract_id FROM crawl_runs WHERE crawl_id = ?",
+                (crawl_id,),
+            ).fetchone()
+            if run is None:
+                raise KeyError(f"Unknown crawl: {crawl_id}")
+            if run["job_id"] != job_id or run["contract_id"] != contract_id:
+                raise ValueError(f"Report ownership does not match {crawl_id}")
+            connection.execute(
+                """INSERT INTO crawl_report_bindings
+                   (crawl_id, job_id, contract_id, report_path, evidence_ids_json, generated_at)
+                   VALUES (?, ?, ?, ?, ?, ?)
+                   ON CONFLICT(crawl_id) DO UPDATE SET
+                     job_id=excluded.job_id,
+                     contract_id=excluded.contract_id,
+                     report_path=excluded.report_path,
+                     evidence_ids_json=excluded.evidence_ids_json,
+                     generated_at=excluded.generated_at""",
+                (
+                    crawl_id,
+                    job_id,
+                    contract_id,
+                    report_path,
+                    json.dumps(list(evidence_ids), ensure_ascii=False),
+                    generated_at,
+                ),
+            )
+        binding = self.get_report_binding(crawl_id)
+        if binding is None:
+            raise RuntimeError("Report binding could not be read after write")
+        return binding
+
+    def get_report_binding(self, crawl_id: str) -> Optional[Dict[str, Any]]:
+        with self._connect() as connection:
+            row = connection.execute(
+                "SELECT * FROM crawl_report_bindings WHERE crawl_id = ?", (crawl_id,)
+            ).fetchone()
+        if row is None:
+            return None
+        binding = dict(row)
+        binding["evidence_ids"] = json.loads(binding.pop("evidence_ids_json"))
+        return binding
 
     def request_cancellation(self, crawl_id: str) -> bool:
         """Persist cancellation intent and report whether this call changed it."""

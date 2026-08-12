@@ -65,4 +65,4 @@ def test_enabled_runtime_wires_real_executor_probe_and_evidence_repository(tmp_p
     assert not isinstance(service.login_probe, IndeterminateLoginProbe)
     assert not isinstance(service.evidence_repository, UnconfiguredEvidenceRepository)
     assert service.executor.evidence_verifier.repository is service.evidence_repository
-    assert service.executor.process_runner is service.executor.process_runner
+    assert service.executor.report_publisher.evidence_repository is service.evidence_repository
