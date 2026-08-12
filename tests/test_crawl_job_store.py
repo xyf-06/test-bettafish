@@ -1,4 +1,5 @@
 import sqlite3
+from datetime import datetime, timezone
 
 import pytest
 
@@ -83,3 +84,78 @@ def test_get_crawl_is_read_only(store, contract):
         "SELECT updated_at FROM crawl_runs WHERE crawl_id = ?", ("crawl-1",)
     ).fetchone()[0]
     assert after == before
+
+
+def test_apply_event_updates_state_and_counts_exactly_once(store, contract):
+    store.create_crawl(contract, crawl_id="crawl-1")
+
+    assert store.apply_event(
+        "crawl-1",
+        "wb",
+        event_id="event-1",
+        sequence=1,
+        event_type="login_probe_started",
+        payload={"state": "probing_login", "matched_count": 3},
+    ) is True
+    assert store.apply_event(
+        "crawl-1",
+        "wb",
+        event_id="event-1",
+        sequence=1,
+        event_type="login_probe_started",
+        payload={"state": "probing_login", "matched_count": 3},
+    ) is False
+
+    row = next(
+        item for item in store.get_crawl("crawl-1")["platforms"] if item["platform"] == "wb"
+    )
+    assert row["state"] == "probing_login"
+    assert row["matched_count"] == 3
+
+
+def test_apply_event_rejects_sequence_gaps_without_partial_updates(store, contract):
+    store.create_crawl(contract, crawl_id="crawl-1")
+
+    with pytest.raises(OutOfOrderEvent):
+        store.apply_event(
+            "crawl-1",
+            "wb",
+            event_id="event-2",
+            sequence=2,
+            event_type="crawl_started",
+            payload={"state": "probing_login", "accepted_count": 99},
+        )
+
+    row = next(
+        item for item in store.get_crawl("crawl-1")["platforms"] if item["platform"] == "wb"
+    )
+    assert row["state"] == "queued"
+    assert row["accepted_count"] == 0
+
+
+def test_status_can_classify_stale_heartbeat_without_mutating_database(store, contract):
+    store.create_crawl(contract, crawl_id="crawl-1")
+    store.update_platform(
+        "crawl-1",
+        "wb",
+        state="probing_login",
+        heartbeat_at="2026-08-12T10:00:00Z",
+    )
+    store.update_platform("crawl-1", "wb", state="authenticated")
+    store.update_platform("crawl-1", "wb", state="crawling")
+
+    snapshot = store.get_crawl(
+        "crawl-1",
+        stale_after_sec=30,
+        now=datetime(2026, 8, 12, 10, 1, tzinfo=timezone.utc),
+    )
+    row = next(item for item in snapshot["platforms"] if item["platform"] == "wb")
+
+    assert row["state"] == "stale"
+    assert row["stored_state"] == "crawling"
+    assert row["heartbeat_age_sec"] == 60
+    stored = sqlite3.connect(store.path).execute(
+        "SELECT state FROM crawl_platform_runs WHERE crawl_id = ? AND platform = ?",
+        ("crawl-1", "wb"),
+    ).fetchone()[0]
+    assert stored == "crawling"

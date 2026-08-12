@@ -28,6 +28,7 @@ _COUNT_FIELDS = frozenset(
         "accepted_count",
         "rejected_count",
         "duplicate_count",
+        "retry_count",
     }
 )
 _TEXT_FIELDS = frozenset({"login_state", "error_code", "error_message", "heartbeat_at"})
@@ -90,6 +91,7 @@ class CrawlJobStore:
                     accepted_count INTEGER NOT NULL DEFAULT 0,
                     rejected_count INTEGER NOT NULL DEFAULT 0,
                     duplicate_count INTEGER NOT NULL DEFAULT 0,
+                    retry_count INTEGER NOT NULL DEFAULT 0,
                     error_code TEXT,
                     error_message TEXT,
                     heartbeat_at TEXT,
@@ -126,6 +128,14 @@ class CrawlJobStore:
             connection.execute(
                 "CREATE UNIQUE INDEX IF NOT EXISTS uq_crawl_runs_job_id ON crawl_runs(job_id)"
             )
+            platform_columns = {
+                row["name"]
+                for row in connection.execute("PRAGMA table_info(crawl_platform_runs)").fetchall()
+            }
+            if "retry_count" not in platform_columns:
+                connection.execute(
+                    "ALTER TABLE crawl_platform_runs ADD COLUMN retry_count INTEGER NOT NULL DEFAULT 0"
+                )
 
     def create_crawl(
         self,
@@ -175,6 +185,29 @@ class CrawlJobStore:
         payload: Dict[str, Any],
         occurred_at: Optional[str] = None,
     ) -> bool:
+        return self.apply_event(
+            crawl_id,
+            platform,
+            event_id=event_id,
+            sequence=sequence,
+            event_type=event_type,
+            payload=payload,
+            occurred_at=occurred_at,
+            apply_payload=False,
+        )
+
+    def apply_event(
+        self,
+        crawl_id: str,
+        platform: str,
+        *,
+        event_id: str,
+        sequence: int,
+        event_type: str,
+        payload: Dict[str, Any],
+        occurred_at: Optional[str] = None,
+        apply_payload: bool = True,
+    ) -> bool:
         with self._transaction() as connection:
             if connection.execute(
                 "SELECT 1 FROM crawl_events WHERE event_id = ?", (event_id,)
@@ -186,7 +219,8 @@ class CrawlJobStore:
                 (crawl_id, platform),
             ).fetchone()
             latest = row["sequence"] if row else None
-            if latest is not None and int(sequence) <= int(latest):
+            expected = 1 if latest is None else int(latest) + 1
+            if int(sequence) != expected:
                 raise OutOfOrderEvent(
                     f"Event sequence {sequence} does not follow {latest} for {crawl_id}/{platform}"
                 )
@@ -207,6 +241,13 @@ class CrawlJobStore:
                     now,
                 ),
             )
+            if apply_payload:
+                changes = {
+                    key: value
+                    for key, value in (payload or {}).items()
+                    if key in _COUNT_FIELDS or key in _TEXT_FIELDS or key == "state"
+                }
+                self._apply_platform_changes(connection, crawl_id, platform, changes)
         return True
 
     def update_platform(self, crawl_id: str, platform: str, **changes: Any) -> Dict[str, Any]:
@@ -214,36 +255,55 @@ class CrawlJobStore:
         if unknown:
             raise ValueError(f"Unsupported platform fields: {sorted(unknown)}")
         with self._transaction() as connection:
-            current = connection.execute(
-                "SELECT * FROM crawl_platform_runs WHERE crawl_id = ? AND platform = ?",
-                (crawl_id, platform),
-            ).fetchone()
-            if current is None:
-                raise KeyError(f"Unknown crawl platform: {crawl_id}/{platform}")
-            assignments: List[str] = []
-            values: List[Any] = []
-            if "state" in changes:
-                changes["state"] = transition_platform_state(current["state"], changes["state"])
-            for field, value in changes.items():
-                if field in _COUNT_FIELDS:
-                    value = max(0, int(value))
-                assignments.append(f"{field} = ?")
-                values.append(value)
-            assignments.append("updated_at = ?")
-            values.append(_now_iso())
-            values.extend((crawl_id, platform))
-            connection.execute(
-                f"UPDATE crawl_platform_runs SET {', '.join(assignments)} "
-                "WHERE crawl_id = ? AND platform = ?",
-                values,
-            )
-            connection.execute(
-                "UPDATE crawl_runs SET updated_at = ? WHERE crawl_id = ?",
-                (_now_iso(), crawl_id),
-            )
+            self._apply_platform_changes(connection, crawl_id, platform, changes)
         return self.get_crawl(crawl_id)
 
-    def get_crawl(self, crawl_id: str) -> Dict[str, Any]:
+    def _apply_platform_changes(
+        self,
+        connection: sqlite3.Connection,
+        crawl_id: str,
+        platform: str,
+        changes: Dict[str, Any],
+    ) -> None:
+        if not changes:
+            return
+        current = connection.execute(
+            "SELECT * FROM crawl_platform_runs WHERE crawl_id = ? AND platform = ?",
+            (crawl_id, platform),
+        ).fetchone()
+        if current is None:
+            raise KeyError(f"Unknown crawl platform: {crawl_id}/{platform}")
+        changes = dict(changes)
+        if "state" in changes:
+            changes["state"] = transition_platform_state(current["state"], changes["state"])
+        assignments: List[str] = []
+        values: List[Any] = []
+        for field, value in changes.items():
+            if field in _COUNT_FIELDS:
+                value = max(0, int(value))
+            assignments.append(f"{field} = ?")
+            values.append(value)
+        now = _now_iso()
+        assignments.append("updated_at = ?")
+        values.append(now)
+        values.extend((crawl_id, platform))
+        connection.execute(
+            f"UPDATE crawl_platform_runs SET {', '.join(assignments)} "
+            "WHERE crawl_id = ? AND platform = ?",
+            values,
+        )
+        connection.execute(
+            "UPDATE crawl_runs SET updated_at = ? WHERE crawl_id = ?",
+            (now, crawl_id),
+        )
+
+    def get_crawl(
+        self,
+        crawl_id: str,
+        *,
+        stale_after_sec: Optional[int] = None,
+        now: Optional[datetime] = None,
+    ) -> Dict[str, Any]:
         connection = self._connect()
         try:
             run = connection.execute(
@@ -259,6 +319,19 @@ class CrawlJobStore:
         finally:
             connection.close()
         platforms = [dict(row) for row in platform_rows]
+        if stale_after_sec is not None:
+            reference = now or datetime.now(timezone.utc)
+            for row in platforms:
+                heartbeat = _parse_iso(row.get("heartbeat_at"))
+                if heartbeat is None or row["state"] in {
+                    "completed", "empty", "failed", "timed_out", "cancelled"
+                }:
+                    continue
+                age = max(0, int((reference - heartbeat).total_seconds()))
+                row["heartbeat_age_sec"] = age
+                if age > int(stale_after_sec):
+                    row["stored_state"] = row["state"]
+                    row["state"] = "stale"
         return {
             "job_id": run["job_id"],
             "crawl_id": run["crawl_id"],
@@ -270,6 +343,13 @@ class CrawlJobStore:
             "updated_at": run["updated_at"],
             "platforms": platforms,
         }
+
+    def list_crawl_ids(self) -> List[str]:
+        with self._connect() as connection:
+            rows = connection.execute(
+                "SELECT crawl_id FROM crawl_runs ORDER BY created_at, crawl_id"
+            ).fetchall()
+        return [str(row["crawl_id"]) for row in rows]
 
     def request_cancellation(self, crawl_id: str) -> bool:
         """Persist cancellation intent and report whether this call changed it."""
@@ -307,4 +387,13 @@ class CrawlJobStore:
             item["payload"] = json.loads(item.pop("payload_json"))
             result.append(item)
         return result
+
+
+def _parse_iso(value: Optional[str]) -> Optional[datetime]:
+    if not value:
+        return None
+    parsed = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=timezone.utc)
+    return parsed.astimezone(timezone.utc)
 
