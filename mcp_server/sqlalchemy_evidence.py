@@ -266,12 +266,16 @@ class SqlAlchemyEvidenceVerifier:
         for source in sources:
             haystack = " ".join(
                 str(source.get(field) or "")
-                for field in ("title", "content", "source_keyword")
+                for field in ("title", "content")
             ).casefold()
             is_relevant = any(anchor in haystack for anchor in anchors)
-            if not is_relevant:
-                rejected += 1
-                continue
+            source_url = str(source.get("source_url") or "").strip()
+            rejection_reason = None
+            if not source_url:
+                rejection_reason = "missing_source_url"
+            elif not is_relevant:
+                rejection_reason = "topic_or_alias_not_found"
+            is_accepted = rejection_reason is None
             evidence = self.repository.link_for_job(
                 self.store,
                 EvidenceLink(
@@ -282,17 +286,22 @@ class SqlAlchemyEvidenceVerifier:
                     source_id=source["source_id"],
                     requested_keyword=source["source_keyword"],
                     fetched_at=_now_iso(),
-                    relevance_score=1.0,
-                    accepted=True,
+                    relevance_score=1.0 if is_accepted else 0.0,
+                    accepted=is_accepted,
+                    rejection_reason=rejection_reason,
                 ),
             )
             if evidence["inserted"]:
                 linked += 1
             else:
                 duplicates += 1
-            accepted += 1
+            if is_accepted:
+                accepted += 1
+            else:
+                rejected += 1
         return {
             "matched_count": len(sources),
+            "fetched_count": len(sources),
             "persisted_count": len(sources),
             "linked_count": linked,
             "accepted_count": accepted,
