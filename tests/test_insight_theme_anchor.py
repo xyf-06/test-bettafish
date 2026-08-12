@@ -7,6 +7,7 @@ from InsightEngine.agent import DeepSearchAgent
 from InsightEngine.nodes.search_node import FirstSearchNode, ReflectionNode
 from InsightEngine.state.state import State
 from InsightEngine.tools.search import DBResponse
+from InsightEngine.utils.query_contract import QueryContract
 
 
 class FakeLLMClient:
@@ -51,6 +52,32 @@ class RecordingSearchAgency:
 
 
 class TestInsightThemeAnchor(unittest.TestCase):
+    def test_query_contract_extracts_luckin_brand_topic_aliases_and_facets(self):
+        prompt = (
+            "按照这个流程，用Insight engine让他能自主调用一次mindspider这个爬虫模块，"
+            "再从数据库中分析各平台数据，在这个功能下分析“瑞幸咖啡新品内容以及大众反馈情况”。"
+            "报告要求：所有数字、趋势、结论和情感判断必须绑定 search_history 原始证据。"
+        )
+
+        contract = QueryContract.from_query(prompt)
+
+        self.assertEqual(contract.topic, "瑞幸咖啡")
+        self.assertIn("瑞幸", contract.topic_aliases)
+        self.assertIn("luckin", contract.topic_aliases)
+        self.assertIn("新品", contract.facets)
+        self.assertIn("反馈", contract.facets)
+        self.assertNotEqual(contract.topic, "瑞幸咖啡新品内容以及大众反馈情况")
+
+    def test_query_contract_extracts_generic_brand_and_facets_without_known_rule(self):
+        contract = QueryContract.from_query("分析“库迪咖啡新品反馈和价格评价情况”")
+
+        self.assertEqual(contract.topic, "库迪咖啡")
+        self.assertEqual(contract.topic_aliases, ())
+        self.assertIn("新品", contract.facets)
+        self.assertIn("反馈", contract.facets)
+        self.assertIn("价格", contract.facets)
+        self.assertIn("评价", contract.facets)
+
     def test_generic_first_search_query_keeps_original_anchor(self):
         node = FirstSearchNode(
             FakeLLMClient(

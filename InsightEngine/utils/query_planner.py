@@ -5,7 +5,7 @@ every executed database topic keeps the immutable user topic anchor.
 """
 
 import re
-from typing import Iterable, List
+from typing import Iterable, List, Sequence
 
 from .topic_filter import _normalize
 
@@ -75,7 +75,13 @@ def _primary_anchor(topic_anchor: str) -> str:
     return str(topic_anchor or "").strip()
 
 
-def _contains_anchor(query: str, topic_anchor: str) -> bool:
+def _anchor_values(topic_anchor: str, topic_aliases: Iterable[str] = ()) -> List[str]:
+    anchors = [_primary_anchor(topic_anchor)]
+    anchors.extend(str(alias or "").strip() for alias in topic_aliases or ())
+    return _dedupe_keep_order(anchor for anchor in anchors if anchor)
+
+
+def _contains_anchor(query: str, topic_anchor: str, topic_aliases: Iterable[str] = ()) -> bool:
     normalized_query = _normalize(query)
     normalized_anchor = _normalize(topic_anchor)
     if not normalized_query:
@@ -94,7 +100,13 @@ def _contains_anchor(query: str, topic_anchor: str) -> bool:
             )
         )
 
-    return bool(normalized_anchor and normalized_anchor in normalized_query)
+    if normalized_anchor and normalized_anchor in normalized_query:
+        return True
+
+    return any(
+        normalized_alias and normalized_alias in normalized_query
+        for normalized_alias in (_normalize(alias) for alias in topic_aliases or ())
+    )
 
 
 def _looks_generic(query: str) -> bool:
@@ -102,7 +114,7 @@ def _looks_generic(query: str) -> bool:
     return not normalized_query or any(_normalize(term) in normalized_query for term in _GENERIC_NOISE_TERMS)
 
 
-def anchor_query(query: str, topic_anchor: str) -> str:
+def anchor_query(query: str, topic_anchor: str, topic_aliases: Iterable[str] = ()) -> str:
     """Return a database search query that always carries the original topic."""
 
     cleaned = re.sub(r"\s+", " ", str(query or "")).strip()
@@ -112,7 +124,7 @@ def anchor_query(query: str, topic_anchor: str) -> str:
         return cleaned
     if not cleaned or _looks_generic(cleaned):
         return anchor
-    if _contains_anchor(cleaned, topic_anchor):
+    if _contains_anchor(cleaned, topic_anchor, topic_aliases):
         return cleaned
     return f"{anchor} {cleaned}"
 
@@ -121,17 +133,29 @@ def build_anchored_query_plan(
     generated_query: str,
     topic_anchor: str,
     optimized_keywords: Iterable[str] = (),
+    topic_aliases: Sequence[str] = (),
+    facets: Sequence[str] = (),
     max_queries: int = 12,
 ) -> List[str]:
     """Build bounded, evidence-search queries that are rich but not drifting."""
 
     max_queries = max(1, int(max_queries or 12))
     anchor = _primary_anchor(topic_anchor)
-    candidates: List[str] = [
-        anchor_query(generated_query, topic_anchor),
-    ]
+    aliases = tuple(topic_aliases or ())
+    anchor_values = _anchor_values(topic_anchor, aliases)
+    candidates: List[str] = []
 
-    candidates.extend(anchor_query(keyword, topic_anchor) for keyword in optimized_keywords or [])
+    candidates.extend(anchor_values)
+    for facet in facets or ():
+        candidates.append(f"{anchor} {facet}")
+    for alias in anchor_values[1:3]:
+        for facet in tuple(facets or ())[:3]:
+            candidates.append(f"{alias} {facet}")
+
+    candidates.append(anchor_query(generated_query, topic_anchor, aliases))
+    candidates.extend(anchor_query(keyword, topic_anchor, aliases) for keyword in optimized_keywords or [])
+    for alias in anchor_values[1:]:
+        candidates.extend(anchor_query(keyword, alias) for keyword in optimized_keywords or [])
 
     if _is_apple_phone_topic(topic_anchor):
         candidates.extend(f"{anchor} {facet}" for facet in _APPLE_PHONE_FACETS)
@@ -140,6 +164,8 @@ def build_anchored_query_plan(
     candidates = [
         candidate
         for candidate in _dedupe_keep_order(candidates)
-        if _contains_anchor(candidate, topic_anchor)
+        if _contains_anchor(candidate, topic_anchor, aliases)
+        and "\n" not in candidate
+        and (len(candidate) <= 30 or _is_apple_phone_topic(topic_anchor))
     ]
     return candidates[:max_queries]
