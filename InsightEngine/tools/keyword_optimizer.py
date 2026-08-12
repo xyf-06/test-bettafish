@@ -48,17 +48,18 @@ class KeywordOptimizer:
             base_url: 接口基础地址，默认使用配置文件提供的SiliconFlow地址
         """
         self.api_key = api_key or settings.KEYWORD_OPTIMIZER_API_KEY
-
-        if not self.api_key:
-            raise ValueError("未找到硅基流动API密钥，请在config.py中设置KEYWORD_OPTIMIZER_API_KEY")
-
         self.base_url = base_url or settings.KEYWORD_OPTIMIZER_BASE_URL
+        self.model = model_name or settings.KEYWORD_OPTIMIZER_MODEL_NAME
+        self.disabled = not bool(self.api_key)
+        self.client = None
+        if self.disabled:
+            logger.warning("未找到关键词优化器API密钥，关键词优化器已禁用，将直接使用原始查询")
+            return
 
         self.client = OpenAI(
             api_key=self.api_key,
             base_url=self.base_url
         )
-        self.model = model_name or settings.KEYWORD_OPTIMIZER_MODEL_NAME
     
     def optimize_keywords(self, original_query: str, context: str = "") -> KeywordOptimizationResponse:
         """
@@ -72,6 +73,15 @@ class KeywordOptimizer:
             KeywordOptimizationResponse: 优化后的关键词列表
         """
         logger.info(f"🔍 关键词优化中间件: 处理查询 '{original_query}'")
+
+        if self.disabled:
+            return KeywordOptimizationResponse(
+                original_query=original_query,
+                optimized_keywords=[original_query],
+                reasoning="关键词优化器未配置API密钥，直接使用原始查询",
+                success=False,
+                error_message="KEYWORD_OPTIMIZER_API_KEY is not configured",
+            )
         
         try:
             # 构建优化prompt

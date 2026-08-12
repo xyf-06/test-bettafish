@@ -24,6 +24,7 @@ from .tools import MediaCrawlerDB, DBResponse, keyword_optimizer, multilingual_s
 from .utils.config import settings, Settings
 from .utils import format_search_results_for_prompt
 from .utils.evidence_guard import EvidenceGuardError
+from .utils.query_contract import QueryContract
 from .utils.query_planner import build_anchored_query_plan
 from .utils.topic_filter import filter_topic_relevant_results
 
@@ -55,6 +56,7 @@ class DeepSearchAgent:
         
         # 状态
         self.state = State()
+        self.query_contract: Optional[QueryContract] = None
         self._closed = False
         self.last_report_path: Optional[str] = None
         
@@ -139,28 +141,69 @@ class DeepSearchAgent:
             return True
         except ValueError:
             return False
-    
 
-    def _filter_search_response_by_topic(self, response: DBResponse, topic_anchor: str, generated_query: str) -> DBResponse:
+    def _query_contract(self) -> QueryContract:
+        contract = getattr(self, "query_contract", None)
+        query = getattr(getattr(self, "state", None), "query", "")
+        if contract is not None and (contract.topic or not query):
+            return contract
+        contract = QueryContract.from_query(query)
+        self.query_contract = contract
+        return contract
+
+    def _topic_anchor(self) -> str:
+        return self._query_contract().topic
+
+    def _topic_aliases(self) -> tuple[str, ...]:
+        return tuple(self._query_contract().topic_aliases or ())
+
+    def _topic_facets(self) -> tuple[str, ...]:
+        return tuple(self._query_contract().facets or ())
+
+    def _topic_contract_for_filter(
+        self,
+        topic_anchor: str = "",
+        topic_aliases: tuple[str, ...] = (),
+        facets: tuple[str, ...] = (),
+    ) -> Dict[str, Any]:
+        contract = self._query_contract()
+        return {
+            "topic": topic_anchor or contract.topic,
+            "topic_aliases": tuple(topic_aliases or contract.topic_aliases or ()),
+            "facets": tuple(facets or contract.facets or ()),
+            "original_query": contract.original_query,
+        }
+
+    def _filter_search_response_by_topic(self, response: DBResponse, topic_contract: Any, generated_query: str) -> DBResponse:
         """Keep only evidence matching the original user topic before downstream use."""
         if not response or not getattr(response, "results", None):
             return response
 
+        if isinstance(topic_contract, str):
+            topic_anchor_for_log = topic_contract
+            filter_contract = {"topic": topic_contract, "topic_aliases": (), "original_query": topic_contract}
+        else:
+            filter_contract = topic_contract
+            topic_anchor_for_log = topic_contract.get("topic", "") if isinstance(topic_contract, dict) else getattr(topic_contract, "topic", "")
+
         original_count = len(response.results)
         filtered_results = filter_topic_relevant_results(
             response.results,
-            topic_anchor,
+            filter_contract,
             generated_query=generated_query,
         )
         response.results = filtered_results
         response.results_count = len(filtered_results)
         if getattr(response, "parameters", None) is not None:
-            response.parameters["topic_anchor"] = topic_anchor
+            response.parameters["topic_anchor"] = topic_anchor_for_log
+            if isinstance(filter_contract, dict):
+                response.parameters["topic_aliases"] = list(filter_contract.get("topic_aliases", ()))
+                response.parameters["facets"] = list(filter_contract.get("facets", ()))
             response.parameters["topic_filtered_count"] = original_count - len(filtered_results)
         if original_count != len(filtered_results):
             logger.warning(
                 f"  Topic filter: dropped {original_count - len(filtered_results)} "
-                f"off-topic search results for anchor '{topic_anchor}'"
+                f"off-topic search results for anchor '{topic_anchor_for_log}'"
             )
         return response
 
@@ -184,14 +227,18 @@ class DeepSearchAgent:
             DBResponse对象（可能包含情感分析结果）
         """
         logger.info(f"  → 执行数据库查询工具: {tool_name}")
-        topic_anchor = kwargs.get("topic_anchor") or getattr(getattr(self, "state", None), "query", "") or query
+        contract = self._query_contract()
+        topic_anchor = kwargs.get("topic_anchor") or contract.topic or query
+        topic_aliases = tuple(kwargs.get("topic_aliases") or contract.topic_aliases or ())
+        facets = tuple(kwargs.get("facets") or contract.facets or ())
+        topic_contract = self._topic_contract_for_filter(topic_anchor, topic_aliases, facets)
         
         # 对于热点内容搜索，不需要关键词优化（因为不需要query参数）
         if tool_name == "search_hot_content":
             time_period = kwargs.get("time_period", "week")
             limit = kwargs.get("limit", 100)
             response = self.search_agency.search_hot_content(time_period=time_period, limit=limit)
-            response = self._filter_search_response_by_topic(response, topic_anchor, query)
+            response = self._filter_search_response_by_topic(response, topic_contract, query)
             
             # 检查是否需要进行情感分析
             enable_sentiment = kwargs.get("enable_sentiment", True)
@@ -234,6 +281,8 @@ class DeepSearchAgent:
             query,
             topic_anchor,
             optimized_response.optimized_keywords,
+            topic_aliases=topic_aliases,
+            facets=facets,
             max_queries=getattr(self.config, "MAX_ANCHORED_SEARCH_QUERIES", 12),
         )
         logger.info(f"  🧭 锚定执行查询: {planned_keywords}")
@@ -292,7 +341,7 @@ class DeepSearchAgent:
         # 去重和整合结果
         unique_results = self._deduplicate_results(all_results)
         pre_filter_count = len(unique_results)
-        unique_results = filter_topic_relevant_results(unique_results, topic_anchor, generated_query=query)
+        unique_results = filter_topic_relevant_results(unique_results, topic_contract, generated_query=query)
         filtered_count = pre_filter_count - len(unique_results)
         if filtered_count:
             logger.warning(f"  Topic filter: dropped {filtered_count} off-topic search results for anchor '{topic_anchor}'")
@@ -307,6 +356,8 @@ class DeepSearchAgent:
                 "raw_optimized_keywords": optimized_response.optimized_keywords,
                 "optimization_reasoning": optimized_response.reasoning,
                 "topic_anchor": topic_anchor,
+                "topic_aliases": list(topic_aliases),
+                "facets": list(facets),
                 "topic_filtered_count": filtered_count,
                 **kwargs
             },
@@ -465,6 +516,7 @@ class DeepSearchAgent:
         self._emit_progress(2, "starting_research")
         
         try:
+            self.query_contract = QueryContract.from_query(query)
             # Step 1: 生成报告结构
             self._emit_progress(5, "generating_report_structure")
             self._generate_report_structure(query)
@@ -560,7 +612,9 @@ class DeepSearchAgent:
         
         # 处理特殊参数
         search_kwargs = {}
-        search_kwargs["topic_anchor"] = self.state.query
+        search_kwargs["topic_anchor"] = self._topic_anchor()
+        search_kwargs["topic_aliases"] = self._topic_aliases()
+        search_kwargs["facets"] = self._topic_facets()
         
         # 处理需要日期的工具
         if search_tool in ["search_topic_by_date", "search_topic_on_platform"]:
@@ -709,7 +763,9 @@ class DeepSearchAgent:
             # 执行反思搜索
             # 处理特殊参数
             search_kwargs = {}
-            search_kwargs["topic_anchor"] = self.state.query
+            search_kwargs["topic_anchor"] = self._topic_anchor()
+            search_kwargs["topic_aliases"] = self._topic_aliases()
+            search_kwargs["facets"] = self._topic_facets()
             self._emit_progress(
                 self._paragraph_progress(paragraph_index, reflection_mid),
                 f"paragraph_{paragraph_index + 1}_reflection_{reflection_i + 1}_search"
@@ -838,7 +894,9 @@ class DeepSearchAgent:
                 "title": paragraph.title,
                 "paragraph_latest_state": content,
                 "evidence_sources": [search.to_dict() for search in paragraph.research.search_history],
-                "topic_anchor": self.state.query
+                "topic_anchor": self._topic_anchor(),
+                "topic_aliases": list(self._topic_aliases()),
+                "facets": list(self._topic_facets()),
             })
         
         # 格式化报告
