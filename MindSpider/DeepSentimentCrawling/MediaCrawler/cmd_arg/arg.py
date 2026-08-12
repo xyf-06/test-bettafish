@@ -170,6 +170,24 @@ async def parse_cmd(argv: Optional[Sequence[str]] = None):
                 rich_help_panel="基础配置",
             ),
         ] = config.KEYWORDS,
+        max_notes: Annotated[
+            int,
+            typer.Option(
+                "--max_notes",
+                min=1,
+                max=500,
+                help="Maximum content items to crawl for this platform run.",
+                rich_help_panel="Basic configuration",
+            ),
+        ] = config.CRAWLER_MAX_NOTES_COUNT,
+        headless: Annotated[
+            str,
+            typer.Option(
+                "--headless",
+                help="Whether both Playwright and CDP browsers run headless.",
+                rich_help_panel="Basic configuration",
+            ),
+        ] = str(config.HEADLESS),
         get_comment: Annotated[
             str,
             typer.Option(
@@ -219,6 +237,7 @@ async def parse_cmd(argv: Optional[Sequence[str]] = None):
 
         enable_comment = _to_bool(get_comment)
         enable_sub_comment = _to_bool(get_sub_comment)
+        enable_headless = _to_bool(headless)
         init_db_value = init_db.value if init_db else None
 
         # override global config
@@ -227,6 +246,9 @@ async def parse_cmd(argv: Optional[Sequence[str]] = None):
         config.CRAWLER_TYPE = crawler_type.value
         config.START_PAGE = start
         config.KEYWORDS = keywords
+        config.CRAWLER_MAX_NOTES_COUNT = max_notes
+        config.HEADLESS = enable_headless
+        config.CDP_HEADLESS = enable_headless
         config.ENABLE_GET_COMMENTS = enable_comment
         config.ENABLE_GET_SUB_COMMENTS = enable_sub_comment
         config.SAVE_DATA_OPTION = save_data_option.value
@@ -238,6 +260,8 @@ async def parse_cmd(argv: Optional[Sequence[str]] = None):
             type=config.CRAWLER_TYPE,
             start=config.START_PAGE,
             keywords=config.KEYWORDS,
+            max_notes=config.CRAWLER_MAX_NOTES_COUNT,
+            headless=config.HEADLESS,
             get_comment=config.ENABLE_GET_COMMENTS,
             get_sub_comment=config.ENABLE_GET_SUB_COMMENTS,
             save_data_option=config.SAVE_DATA_OPTION,
