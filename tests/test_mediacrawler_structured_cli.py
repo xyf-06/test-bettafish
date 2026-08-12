@@ -69,12 +69,37 @@ def test_structured_command_passes_keywords_as_one_argument_and_all_runtime_over
 
     argv = command.argv()
 
+    assert argv[1] == "structured_entry.py"
     assert argv[argv.index("--keywords") + 1] == "Acme new product,ACME feedback"
     assert argv[argv.index("--max_notes") + 1] == "50"
     assert argv[argv.index("--headless") + 1] == "true"
     assert argv[argv.index("--get_comment") + 1] == "true"
     assert "base_config.py" not in " ".join(argv)
     assert "db_config.py" not in " ".join(argv)
+
+
+def test_database_credentials_are_passed_only_in_child_environment():
+    command = MindSpiderCommand(
+        python_executable=Path("python.exe"),
+        media_crawler_root=MEDIA_CRAWLER_ROOT,
+        platform="wb",
+        keywords=("Acme",),
+        login_type="qrcode",
+        save_data_option="db",
+        max_notes=10,
+        headless=False,
+        get_comments=False,
+        database_environment={
+            "MINDSPIDER_DB_HOST": "db.internal",
+            "MINDSPIDER_DB_USER": "crawler",
+            "MINDSPIDER_DB_PASSWORD": "top-secret",
+            "MINDSPIDER_DB_NAME": "BettaFishDB",
+            "MINDSPIDER_DB_PORT": "3306",
+        },
+    )
+
+    assert "top-secret" not in " ".join(command.argv())
+    assert command.child_environment()["MINDSPIDER_DB_PASSWORD"] == "top-secret"
 
 
 def test_command_log_redacts_cookie_but_keeps_operational_arguments():

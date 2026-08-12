@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from pathlib import Path
-from typing import List, Optional, Tuple
+from typing import List, Mapping, Optional, Tuple
 
 from .crawl_contracts import ALLOWED_PLATFORMS, MAX_KEYWORDS, MAX_NOTES_PER_PLATFORM
 from .error_codes import INVALID_QUERY_CONTRACT, InvalidCrawlRequest
@@ -30,6 +30,7 @@ class MindSpiderCommand:
     headless: bool
     get_comments: bool
     cookie: Optional[str] = None
+    database_environment: Optional[Mapping[str, str]] = None
 
     def argv(self) -> List[str]:
         platform = str(self.platform or "").strip()
@@ -53,7 +54,7 @@ class MindSpiderCommand:
             )
         command = [
             str(self.python_executable),
-            "main.py",
+            "structured_entry.py",
             "--platform",
             platform,
             "--lt",
@@ -76,6 +77,20 @@ class MindSpiderCommand:
                 raise _invalid("cookie login requires a non-empty cookie value")
             command.extend(("--cookies", self.cookie))
         return command
+
+    def child_environment(self) -> dict:
+        allowed = {
+            "MINDSPIDER_DB_HOST",
+            "MINDSPIDER_DB_USER",
+            "MINDSPIDER_DB_PASSWORD",
+            "MINDSPIDER_DB_NAME",
+            "MINDSPIDER_DB_PORT",
+        }
+        return {
+            key: str(value)
+            for key, value in (self.database_environment or {}).items()
+            if key in allowed and value is not None
+        }
 
 
 def redact_command(argv: List[str]) -> str:
