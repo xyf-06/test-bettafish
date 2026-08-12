@@ -65,10 +65,18 @@ class MindSpiderBackgroundExecutor:
         started_at = _now_iso()
         try:
             self.store.update_platform(crawl_id, platform, state="probing_login")
-            login_state = str(self.login_probe.check(platform) or "indeterminate")
-            if login_state != "authenticated":
+            interactive_allowed = bool(options.get("allow_interactive_login", False))
+            decide = getattr(self.login_probe, "decide", None)
+            if decide is not None:
+                decision = decide(platform, crawl_id, interactive_allowed)
+                login_state = str(decision.state or "indeterminate")
+            else:
+                login_state = str(self.login_probe.check(platform) or "indeterminate")
+            if login_state not in {"authenticated", "interactive"}:
                 target = "waiting_login" if login_state == "unauthenticated" else "failed"
-                error_code = "LOGIN_REQUIRED" if login_state == "unauthenticated" else "LOGIN_INDETERMINATE"
+                error_code = (
+                    "LOGIN_REQUIRED" if login_state == "unauthenticated" else "LOGIN_INDETERMINATE"
+                )
                 self.store.update_platform(
                     crawl_id,
                     platform,
@@ -78,9 +86,17 @@ class MindSpiderBackgroundExecutor:
                 )
                 return
 
-            self.store.update_platform(
-                crawl_id, platform, state="authenticated", login_state="authenticated"
-            )
+            if login_state == "interactive":
+                self.store.update_platform(
+                    crawl_id, platform, state="waiting_login", login_state="unauthenticated"
+                )
+                self.store.update_platform(
+                    crawl_id, platform, state="authenticated", login_state="authenticated"
+                )
+            else:
+                self.store.update_platform(
+                    crawl_id, platform, state="authenticated", login_state="authenticated"
+                )
             self.store.update_platform(crawl_id, platform, state="crawling")
             keywords = derive_search_keywords(contract, options.get("keywords") or ())
             command = MindSpiderCommand(
@@ -96,11 +112,18 @@ class MindSpiderBackgroundExecutor:
                 cookie=options.get("cookie"),
                 database_environment=options.get("database_environment"),
             )
-            result = self.process_runner.run(
-                command,
-                timeout_sec=int(options.get("timeout_sec", 900)),
-                crawl_id=crawl_id,
-            )
+            run_arguments = {
+                "timeout_sec": int(options.get("timeout_sec", 900)),
+                "crawl_id": crawl_id,
+            }
+            if login_state == "interactive":
+                result = self.login_probe.run_interactive(
+                    platform,
+                    crawl_id,
+                    lambda: self.process_runner.run(command, **run_arguments),
+                )
+            else:
+                result = self.process_runner.run(command, **run_arguments)
             if result.return_code != 0:
                 self.store.update_platform(
                     crawl_id,

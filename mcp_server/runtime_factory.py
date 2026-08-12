@@ -17,6 +17,7 @@ from .error_codes import CRAWLER_PROCESS_FAILED, StructuredCrawlError
 from .mindspider_process_runner import MindSpiderProcessRunner
 from .mindspider_worker import MindSpiderBackgroundExecutor
 from .process_supervisor import ProcessSupervisor, PsutilProcessInspector, PsutilTreeTerminator
+from .platform_login import PlatformLoginCoordinator
 from .sqlalchemy_evidence import SqlAlchemyEvidenceRepository, SqlAlchemyEvidenceVerifier
 
 
@@ -73,7 +74,12 @@ def build_crawl_service(
     evidence_repository.initialize_schema()
     evidence_verifier = SqlAlchemyEvidenceVerifier(store, evidence_repository)
 
-    login_probe = dependencies.login_probe or ConfiguredLoginProbe(environment)
+    login_probe = dependencies.login_probe or PlatformLoginCoordinator(
+        {
+            platform: ConfiguredLoginProbe(environment)
+            for platform in ("wb", "zhihu", "bili", "xhs", "dy")
+        }
+    )
     process_runner = dependencies.process_runner
     if process_runner is None:
         inspector = PsutilProcessInspector()

@@ -18,6 +18,23 @@ class StaticLoginProbe:
         return "authenticated"
 
 
+class Decision:
+    def __init__(self, state):
+        self.state = state
+
+
+class InteractiveLoginCoordinator:
+    def __init__(self):
+        self.calls = []
+
+    def decide(self, platform, crawl_id, interactive_allowed):
+        return Decision("interactive")
+
+    def run_interactive(self, platform, crawl_id, operation, *args, **kwargs):
+        self.calls.append((platform, crawl_id))
+        return operation(*args, **kwargs)
+
+
 class FakeProcessRunner:
     def __init__(self, results=None):
         self.results = results or {}
@@ -54,12 +71,12 @@ def _contract(platforms=("wb", "bili")):
     )
 
 
-def _executor(tmp_path, *, scheduler=None, runner=None, verifier=None):
+def _executor(tmp_path, *, scheduler=None, runner=None, verifier=None, login_probe=None):
     store = CrawlJobStore(tmp_path / "jobs.sqlite3")
     executor = MindSpiderBackgroundExecutor(
         store,
         scheduler=scheduler or RecordingScheduler(),
-        login_probe=StaticLoginProbe(),
+        login_probe=login_probe or StaticLoginProbe(),
         process_runner=runner or FakeProcessRunner(),
         evidence_verifier=verifier or FakeEvidenceVerifier(),
         python_executable="python.exe",
@@ -143,3 +160,22 @@ def test_platform_timeout_is_terminal_for_only_that_platform(tmp_path):
     assert rows["wb"]["state"] == "timed_out"
     assert rows["wb"]["error_code"] == "PLATFORM_TIMEOUT"
     assert rows["bili"]["state"] == "queued"
+
+
+def test_interactive_login_runs_the_platform_process_inside_serialized_coordinator(tmp_path):
+    coordinator = InteractiveLoginCoordinator()
+    runner = FakeProcessRunner()
+    store, executor = _executor(tmp_path, runner=runner, login_probe=coordinator)
+    contract = _contract(("wb",))
+    store.create_crawl(contract, crawl_id="crawl-1")
+
+    executor.run_platform(
+        "crawl-1",
+        contract,
+        "wb",
+        {"keywords": (), "timeout_sec": 300, "allow_interactive_login": True},
+    )
+
+    assert coordinator.calls == [("wb", "crawl-1")]
+    assert len(runner.commands) == 1
+    assert store.get_crawl("crawl-1")["platforms"][0]["state"] == "empty"
