@@ -1,8 +1,13 @@
 """Immutable query contract for separating task prompts from search topics."""
 
+import hashlib
+import json
 import re
 from dataclasses import dataclass, field
-from typing import Iterable, Optional, Tuple
+from typing import Any, Iterable, Mapping, Optional, Tuple
+
+
+CURRENT_CONTRACT_VERSION = 1
 
 
 @dataclass(frozen=True)
@@ -17,6 +22,20 @@ class QueryContract:
     topic: str
     topic_aliases: Tuple[str, ...] = field(default_factory=tuple)
     facets: Tuple[str, ...] = field(default_factory=tuple)
+    platforms: Tuple[str, ...] = field(default_factory=tuple)
+    date_range: Tuple[Tuple[str, Any], ...] = field(default_factory=tuple)
+    contract_version: int = CURRENT_CONTRACT_VERSION
+    contract_id: str = field(init=False)
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "original_query", str(self.original_query or ""))
+        object.__setattr__(self, "topic", _compact_spaces(self.topic))
+        object.__setattr__(self, "topic_aliases", _dedupe(self.topic_aliases))
+        object.__setattr__(self, "facets", _dedupe(self.facets))
+        object.__setattr__(self, "platforms", _dedupe(self.platforms))
+        object.__setattr__(self, "date_range", _normalize_date_range(self.date_range))
+        object.__setattr__(self, "contract_version", int(self.contract_version))
+        object.__setattr__(self, "contract_id", _contract_identity(self))
 
     @classmethod
     def from_query(cls, query: str) -> "QueryContract":
@@ -39,6 +58,57 @@ class QueryContract:
             topic_aliases=(),
             facets=_extract_facets(text),
         )
+
+    @classmethod
+    def from_components(
+        cls,
+        *,
+        original_query: str,
+        topic: str,
+        topic_aliases: Iterable[str] = (),
+        facets: Iterable[str] = (),
+        platforms: Iterable[str] = (),
+        date_range: Optional[Mapping[str, Any]] = None,
+        contract_version: int = CURRENT_CONTRACT_VERSION,
+    ) -> "QueryContract":
+        return cls(
+            original_query=original_query,
+            topic=topic,
+            topic_aliases=tuple(topic_aliases or ()),
+            facets=tuple(facets or ()),
+            platforms=tuple(platforms or ()),
+            date_range=_normalize_date_range(date_range),
+            contract_version=contract_version,
+        )
+
+    def semantic_payload(self) -> Mapping[str, Any]:
+        """Return the canonical semantic fields used to identify this contract."""
+
+        return {
+            "contract_version": self.contract_version,
+            "topic": self.topic,
+            "topic_aliases": sorted(value.casefold() for value in self.topic_aliases),
+            "facets": sorted(value.casefold() for value in self.facets),
+            "platforms": sorted(value.casefold() for value in self.platforms),
+            "date_range": dict(self.date_range),
+        }
+
+
+def _normalize_date_range(value: Any) -> Tuple[Tuple[str, Any], ...]:
+    if not value:
+        return ()
+    items = value.items() if isinstance(value, Mapping) else value
+    return tuple(sorted((str(key), item) for key, item in items))
+
+
+def _contract_identity(contract: QueryContract) -> str:
+    canonical = json.dumps(
+        contract.semantic_payload(),
+        ensure_ascii=False,
+        sort_keys=True,
+        separators=(",", ":"),
+    ).encode("utf-8")
+    return hashlib.sha256(canonical).hexdigest()
 
 
 _KNOWN_ENTITY_RULES = (
