@@ -15,6 +15,7 @@
 
 import asyncio
 import os
+import urllib.parse
 # import random  # Removed as we now use fixed config.CRAWLER_MAX_SLEEP_SEC intervals
 from asyncio import Task
 from typing import Dict, List, Optional, Tuple
@@ -32,7 +33,14 @@ from base.base_crawler import AbstractCrawler
 from proxy.proxy_ip_pool import IpInfoModel, create_ip_pool
 from store import weibo as weibo_store
 from tools import utils
+from tools.browser_launcher import CDPProfileBusyError
 from tools.cdp_browser import CDPBrowserManager
+from tools.crawler_limits import bounded_items
+from tools.response_diagnostics import (
+    PlatformResponseError,
+    run_bounded_browser_cross_check,
+)
+from tools.session_probe import choose_login_action, probe_login_state
 from var import crawler_type_var, source_keyword_var
 
 from .client import WeiboClient
@@ -87,7 +95,15 @@ class WeiboCrawler(AbstractCrawler):
 
             # Create a client to interact with the xiaohongshu website.
             self.wb_client = await self.create_weibo_client(httpx_proxy_format)
-            if not await self.wb_client.pong():
+            probe = await probe_login_state("wb", self.wb_client.pong)
+            decision = choose_login_action(
+                probe,
+                os.getenv("MINDSPIDER_ALLOW_INTERACTIVE_LOGIN", "").lower()
+                in {"1", "true", "yes", "on"},
+            )
+            if decision.action == "fail":
+                raise RuntimeError(decision.error)
+            if decision.action == "interactive_login":
                 login_obj = WeiboLogin(
                     login_type=config.LOGIN_TYPE,
                     login_phone="",  # your phone number
@@ -95,7 +111,7 @@ class WeiboCrawler(AbstractCrawler):
                     context_page=self.context_page,
                     cookie_str=config.COOKIES,
                 )
-                await login_obj.begin()
+                await login_obj.begin(force_qrcode=True)
 
                 # 登录成功后重定向到手机端的网站，再更新手机端登录成功的cookie
                 utils.logger.info("[WeiboCrawler.start] redirect weibo mobile homepage and update cookies on mobile platform")
@@ -123,9 +139,8 @@ class WeiboCrawler(AbstractCrawler):
         :return:
         """
         utils.logger.info("[WeiboCrawler.search] Begin search weibo keywords")
+        self.fetched_item_count = 0
         weibo_limit_count = 10  # weibo limit page fixed value
-        if config.CRAWLER_MAX_NOTES_COUNT < weibo_limit_count:
-            config.CRAWLER_MAX_NOTES_COUNT = weibo_limit_count
         start_page = config.START_PAGE
 
         # Set the search type based on the configuration for weibo
@@ -144,8 +159,9 @@ class WeiboCrawler(AbstractCrawler):
         for keyword in config.KEYWORDS.split(","):
             source_keyword_var.set(keyword)
             utils.logger.info(f"[WeiboCrawler.search] Current search keyword: {keyword}")
-            page = 1
-            while (page - start_page + 1) * weibo_limit_count <= config.CRAWLER_MAX_NOTES_COUNT:
+            page = start_page
+            kept_count = 0
+            while kept_count < config.CRAWLER_MAX_NOTES_COUNT:
                 if page < start_page:
                     utils.logger.info(f"[WeiboCrawler.search] Skip page: {page}")
                     page += 1
@@ -154,13 +170,22 @@ class WeiboCrawler(AbstractCrawler):
                 search_res = await self.wb_client.get_note_by_keyword(keyword=keyword, page=page, search_type=search_type)
                 note_id_list: List[str] = []
                 note_list = filter_search_result_card(search_res.get("cards"))
-                for note_item in note_list:
+                if not note_list:
+                    await self.classify_empty_api_search(keyword)
+                    break
+                for note_item in bounded_items(
+                    note_list,
+                    config.CRAWLER_MAX_NOTES_COUNT,
+                    kept_count,
+                ):
                     if note_item:
                         mblog: Dict = note_item.get("mblog")
                         if mblog:
                             note_id_list.append(mblog.get("id"))
                             await weibo_store.update_weibo_note(note_item)
+                            self.fetched_item_count += 1
                             await self.get_note_images(mblog)
+                            kept_count += 1
 
                 page += 1
                 
@@ -169,6 +194,33 @@ class WeiboCrawler(AbstractCrawler):
                 utils.logger.info(f"[WeiboCrawler.search] Sleeping for {config.CRAWLER_MAX_SLEEP_SEC} seconds after page {page-1}")
                 
                 await self.batch_get_notes_comments(note_id_list)
+
+    async def classify_empty_api_search(self, keyword: str):
+        result = await run_bounded_browser_cross_check(
+            [],
+            lambda: self._browser_search_items(keyword),
+            timeout_sec=10.0,
+        )
+        self.last_response_class = result.response_class
+        self.last_fetch_source = "browser"
+        utils.logger.info(
+            "[WeiboCrawler.search] response_class=%s api_count=%s browser_count=%s",
+            result.response_class,
+            result.api_count,
+            result.browser_count,
+        )
+        if result.response_class != "PLATFORM_BUSINESS_EMPTY":
+            raise PlatformResponseError(result.response_class)
+        return result
+
+    async def _browser_search_items(self, keyword: str):
+        search_url = (
+            "https://m.weibo.cn/p/index?containerid="
+            f"100103type=1&q={urllib.parse.quote(str(keyword))}"
+        )
+        await self.context_page.goto(search_url, wait_until="domcontentloaded")
+        count = await self.context_page.locator("div.card.card9").count()
+        return (None,) * min(max(0, int(count)), 2)
 
     async def get_specified_notes(self):
         """
@@ -375,8 +427,18 @@ class WeiboCrawler(AbstractCrawler):
 
             return browser_context
 
+        except CDPProfileBusyError:
+            failed_manager = self.cdp_manager
+            self.cdp_manager = None
+            if failed_manager:
+                await failed_manager.cleanup()
+            raise
         except Exception as e:
             utils.logger.error(f"[WeiboCrawler] CDP模式启动失败，回退到标准模式: {e}")
+            failed_manager = self.cdp_manager
+            self.cdp_manager = None
+            if failed_manager:
+                await failed_manager.cleanup()
             # 回退到标准模式
             chromium = playwright.chromium
             return await self.launch_browser(chromium, playwright_proxy, user_agent, headless)
@@ -388,5 +450,7 @@ class WeiboCrawler(AbstractCrawler):
             await self.cdp_manager.cleanup()
             self.cdp_manager = None
         else:
-            await self.browser_context.close()
+            browser_context = getattr(self, "browser_context", None)
+            if browser_context:
+                await browser_context.close()
         utils.logger.info("[WeiboCrawler.close] Browser context closed ...")

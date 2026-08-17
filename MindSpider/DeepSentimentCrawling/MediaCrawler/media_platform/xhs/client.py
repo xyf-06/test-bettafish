@@ -21,9 +21,11 @@ from tenacity import retry, stop_after_attempt, wait_fixed
 import config
 from base.base_crawler import AbstractApiClient
 from tools import utils
+from tools.session_probe import probe_combined_login_state
+from tools.session_sync import sync_client_session
 
 
-from .exception import DataFetchError, IPBlockError
+from .exception import DataFetchError, IPBlockError, VerificationRequired
 from .field import SearchNoteType, SearchSortType
 from .help import get_search_id, sign
 from .extractor import XiaoHongShuExtractor
@@ -82,7 +84,6 @@ class XiaoHongShuClient(AbstractApiClient):
         self.headers.update(headers)
         return self.headers
 
-    @retry(stop=stop_after_attempt(3), wait=wait_fixed(1))
     async def request(self, method, url, **kwargs) -> Union[str, Any]:
         """
         封装httpx的公共请求方法，对请求响应做一些处理
@@ -100,12 +101,12 @@ class XiaoHongShuClient(AbstractApiClient):
             response = await client.request(method, url, timeout=self.timeout, **kwargs)
 
         if response.status_code == 471 or response.status_code == 461:
-            # someday someone maybe will bypass captcha
-            verify_type = response.headers["Verifytype"]
-            verify_uuid = response.headers["Verifyuuid"]
-            msg = f"出现验证码，请求失败，Verifytype: {verify_type}，Verifyuuid: {verify_uuid}, Response: {response}"
+            msg = (
+                "Verification required by Xiaohongshu "
+                f"(status={response.status_code})"
+            )
             utils.logger.error(msg)
-            raise Exception(msg)
+            raise VerificationRequired(msg)
 
         if return_response:
             return response.text
@@ -183,17 +184,56 @@ class XiaoHongShuClient(AbstractApiClient):
         """
         """get a note to check if login state is ok"""
         utils.logger.info("[XiaoHongShuClient.pong] Begin to pong xhs...")
-        ping_flag = False
+        return await self.probe_login_state()
+
+    async def probe_login_state(self) -> bool:
+        """Check a saved session without treating API failures as logout."""
         try:
             note_card: Dict = await self.get_note_by_keyword(keyword="小红书")
-            if note_card.get("items"):
-                ping_flag = True
-        except Exception as e:
-            utils.logger.error(
-                f"[XiaoHongShuClient.pong] Ping xhs failed: {e}, and try to login again..."
-            )
-            ping_flag = False
-        return ping_flag
+            return bool(note_card.get("items"))
+        except Exception:
+            if await self.cached_session_looks_authenticated():
+                return True
+            if await self.login_ui_is_visible():
+                return False
+            raise
+
+    async def combined_login_probe(self):
+        return await probe_combined_login_state(
+            "xhs",
+            self.playwright_page,
+            (
+                "div.login-container",
+                "xpath=//*[@id='app']/div[1]/div[2]/div[1]/ul/div[1]/button",
+            ),
+            self._api_probe_has_items,
+        )
+
+    async def _api_probe_has_items(self):
+        note_card = await self.get_note_by_keyword(keyword="小红书")
+        return bool(note_card.get("items"))
+
+    async def login_ui_is_visible(self) -> bool:
+        login_selectors = (
+            "div.login-container",
+            "xpath=//*[@id='app']/div[1]/div[2]/div[1]/ul/div[1]/button",
+        )
+        return any(
+            [
+                await self.playwright_page.locator(selector).is_visible()
+                for selector in login_selectors
+            ]
+        )
+
+    async def cached_session_looks_authenticated(self) -> bool:
+        """Use cookie and visible-page signals together when the API probe is unavailable."""
+        if not str(self.cookie_dict.get("web_session") or "").strip():
+            return False
+        if "xiaohongshu.com" not in str(self.playwright_page.url or "").lower():
+            return False
+        if not await self.playwright_page.locator("body").is_visible():
+            return False
+        return not await self.login_ui_is_visible()
 
     async def update_cookies(self, browser_context: BrowserContext):
         """
@@ -204,9 +244,7 @@ class XiaoHongShuClient(AbstractApiClient):
         Returns:
 
         """
-        cookie_str, cookie_dict = utils.convert_cookies(await browser_context.cookies())
-        self.headers["Cookie"] = cookie_str
-        self.cookie_dict = cookie_dict
+        await sync_client_session(self, browser_context, self.playwright_page)
 
     async def get_note_by_keyword(
         self,

@@ -35,7 +35,10 @@ from base.base_crawler import AbstractCrawler
 from proxy.proxy_ip_pool import IpInfoModel, create_ip_pool
 from store import bilibili as bilibili_store
 from tools import utils
+from tools.browser_launcher import CDPProfileBusyError
 from tools.cdp_browser import CDPBrowserManager
+from tools.crawler_limits import bounded_items
+from tools.session_probe import choose_login_action, probe_login_state
 from var import crawler_type_var, source_keyword_var
 
 from .client import BilibiliClient
@@ -86,7 +89,15 @@ class BilibiliCrawler(AbstractCrawler):
 
             # Create a client to interact with the xiaohongshu website.
             self.bili_client = await self.create_bilibili_client(httpx_proxy_format)
-            if not await self.bili_client.pong():
+            probe = await probe_login_state("bili", self.bili_client.pong)
+            decision = choose_login_action(
+                probe,
+                os.getenv("MINDSPIDER_ALLOW_INTERACTIVE_LOGIN", "").lower()
+                in {"1", "true", "yes", "on"},
+            )
+            if decision.action == "fail":
+                raise RuntimeError(decision.error)
+            if decision.action == "interactive_login":
                 login_obj = BilibiliLogin(
                     login_type=config.LOGIN_TYPE,
                     login_phone="",  # your phone number
@@ -94,8 +105,12 @@ class BilibiliCrawler(AbstractCrawler):
                     context_page=self.context_page,
                     cookie_str=config.COOKIES,
                 )
-                await login_obj.begin()
+                await login_obj.begin(force_qrcode=True)
                 await self.bili_client.update_cookies(browser_context=self.browser_context)
+                if not await self.bili_client.pong():
+                    raise RuntimeError(
+                        "Bilibili interactive login did not pass API authentication."
+                    )
 
             crawler_type_var.set(config.CRAWLER_TYPE)
             if config.CRAWLER_TYPE == "search":
@@ -173,14 +188,13 @@ class BilibiliCrawler(AbstractCrawler):
         """
         utils.logger.info("[BilibiliCrawler.search_by_keywords] Begin search bilibli keywords")
         bili_limit_count = 20  # bilibili limit page fixed value
-        if config.CRAWLER_MAX_NOTES_COUNT < bili_limit_count:
-            config.CRAWLER_MAX_NOTES_COUNT = bili_limit_count
         start_page = config.START_PAGE  # start page number
         for keyword in config.KEYWORDS.split(","):
             source_keyword_var.set(keyword)
             utils.logger.info(f"[BilibiliCrawler.search_by_keywords] Current search keyword: {keyword}")
-            page = 1
-            while (page - start_page + 1) * bili_limit_count <= config.CRAWLER_MAX_NOTES_COUNT:
+            page = start_page
+            kept_count = 0
+            while kept_count < config.CRAWLER_MAX_NOTES_COUNT:
                 if page < start_page:
                     utils.logger.info(f"[BilibiliCrawler.search_by_keywords] Skip page: {page}")
                     page += 1
@@ -202,6 +216,11 @@ class BilibiliCrawler(AbstractCrawler):
                     utils.logger.info(f"[BilibiliCrawler.search_by_keywords] No more videos for '{keyword}', moving to next keyword.")
                     break
 
+                video_list = bounded_items(
+                    video_list,
+                    config.CRAWLER_MAX_NOTES_COUNT,
+                    kept_count,
+                )
                 semaphore = asyncio.Semaphore(config.MAX_CONCURRENCY_NUM)
                 task_list = []
                 try:
@@ -215,6 +234,7 @@ class BilibiliCrawler(AbstractCrawler):
                         await bilibili_store.update_bilibili_video(video_item)
                         await bilibili_store.update_up_info(video_item)
                         await self.get_bilibili_video(video_item, semaphore)
+                        kept_count += 1
                 page += 1
                 
                 # Sleep after page navigation
@@ -530,8 +550,18 @@ class BilibiliCrawler(AbstractCrawler):
 
             return browser_context
 
+        except CDPProfileBusyError:
+            failed_manager = self.cdp_manager
+            self.cdp_manager = None
+            if failed_manager:
+                await failed_manager.cleanup()
+            raise
         except Exception as e:
             utils.logger.error(f"[BilibiliCrawler] CDP模式启动失败，回退到标准模式: {e}")
+            failed_manager = self.cdp_manager
+            self.cdp_manager = None
+            if failed_manager:
+                await failed_manager.cleanup()
             # 回退到标准模式
             chromium = playwright.chromium
             return await self.launch_browser(chromium, playwright_proxy, user_agent, headless)
@@ -543,8 +573,10 @@ class BilibiliCrawler(AbstractCrawler):
             if self.cdp_manager:
                 await self.cdp_manager.cleanup()
                 self.cdp_manager = None
-            elif self.browser_context:
-                await self.browser_context.close()
+            else:
+                browser_context = getattr(self, "browser_context", None)
+                if browser_context:
+                    await browser_context.close()
             utils.logger.info("[BilibiliCrawler.close] Browser context closed ...")
         except TargetClosedError:
             utils.logger.warning("[BilibiliCrawler.close] Browser context was already closed.")

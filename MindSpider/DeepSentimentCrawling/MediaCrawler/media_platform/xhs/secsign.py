@@ -62,5 +62,4 @@ async def seccore_signv2_playwright(
     }
     payload = json.dumps(f, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
     token = "XYS_" + base64.b64encode(payload).decode("ascii")
-    print(token)
     return token

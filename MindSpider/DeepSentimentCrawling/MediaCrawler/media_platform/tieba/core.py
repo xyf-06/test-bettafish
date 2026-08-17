@@ -28,6 +28,7 @@ from model.m_baidu_tieba import TiebaCreator, TiebaNote
 from proxy.proxy_ip_pool import IpInfoModel, ProxyIpPool, create_ip_pool
 from store import tieba as tieba_store
 from tools import utils
+from tools.browser_launcher import CDPProfileBusyError
 from tools.cdp_browser import CDPBrowserManager
 from var import crawler_type_var, source_keyword_var
 
@@ -648,8 +649,18 @@ class TieBaCrawler(AbstractCrawler):
 
             return browser_context
 
+        except CDPProfileBusyError:
+            failed_manager = self.cdp_manager
+            self.cdp_manager = None
+            if failed_manager:
+                await failed_manager.cleanup()
+            raise
         except Exception as e:
             utils.logger.error(f"[TieBaCrawler] CDP模式启动失败，回退到标准模式: {e}")
+            failed_manager = self.cdp_manager
+            self.cdp_manager = None
+            if failed_manager:
+                await failed_manager.cleanup()
             # 回退到标准模式
             chromium = playwright.chromium
             return await self.launch_browser(
@@ -667,5 +678,7 @@ class TieBaCrawler(AbstractCrawler):
             await self.cdp_manager.cleanup()
             self.cdp_manager = None
         else:
-            await self.browser_context.close()
+            browser_context = getattr(self, "browser_context", None)
+            if browser_context:
+                await browser_context.close()
         utils.logger.info("[BaiduTieBaCrawler.close] Browser context closed ...")

@@ -31,6 +31,7 @@ class CDPBrowserManager:
         self.browser: Optional[Browser] = None
         self.browser_context: Optional[BrowserContext] = None
         self.debug_port: Optional[int] = None
+        self.user_data_dir: Optional[str] = None
 
     async def launch_and_connect(
         self,
@@ -47,6 +48,11 @@ class CDPBrowserManager:
             browser_path = await self._get_browser_path()
 
             # 2. 获取可用端口
+            self.user_data_dir = self._get_user_data_dir()
+            if self.user_data_dir:
+                self.launcher.acquire_profile_lock(self.user_data_dir)
+                self.launcher.prepare_profile(self.user_data_dir)
+
             self.debug_port = self.launcher.find_available_port(config.CDP_DEBUG_PORT)
 
             # 3. 启动浏览器
@@ -67,6 +73,18 @@ class CDPBrowserManager:
             utils.logger.error(f"[CDPBrowserManager] CDP浏览器启动失败: {e}")
             await self.cleanup()
             raise
+
+    def _get_user_data_dir(self) -> Optional[str]:
+        if not config.SAVE_LOGIN_STATE:
+            return None
+        user_data_dir = os.path.join(
+            os.getcwd(),
+            "browser_data",
+            f"cdp_{config.USER_DATA_DIR % config.PLATFORM}",
+        )
+        os.makedirs(user_data_dir, exist_ok=True)
+        utils.logger.info(f"[CDPBrowserManager] 用户数据目录: {user_data_dir}")
+        return user_data_dir
 
     async def _get_browser_path(self) -> str:
         """
@@ -126,8 +144,8 @@ class CDPBrowserManager:
         启动浏览器进程
         """
         # 设置用户数据目录（如果启用了保存登录状态）
-        user_data_dir = None
-        if config.SAVE_LOGIN_STATE:
+        user_data_dir = self.user_data_dir
+        if config.SAVE_LOGIN_STATE and not user_data_dir:
             user_data_dir = os.path.join(
                 os.getcwd(),
                 "browser_data",
@@ -146,7 +164,9 @@ class CDPBrowserManager:
 
         # 等待浏览器准备就绪
         if not self.launcher.wait_for_browser_ready(
-            self.debug_port, config.BROWSER_LAUNCH_TIMEOUT
+            self.debug_port,
+            config.BROWSER_LAUNCH_TIMEOUT,
+            process=self.launcher.browser_process,
         ):
             raise RuntimeError(f"浏览器在 {config.BROWSER_LAUNCH_TIMEOUT} 秒内未能启动")
 
@@ -166,7 +186,7 @@ class CDPBrowserManager:
         try:
             async with httpx.AsyncClient() as client:
                 response = await client.get(
-                    f"http://localhost:{debug_port}/json/version", timeout=10
+                    f"http://127.0.0.1:{debug_port}/json/version", timeout=10
                 )
                 if response.status_code == 200:
                     data = response.json()
@@ -321,6 +341,7 @@ class CDPBrowserManager:
                 utils.logger.info(
                     "[CDPBrowserManager] 浏览器进程保持运行（AUTO_CLOSE_BROWSER=False）"
                 )
+                self.launcher.release_profile_lock()
 
         except Exception as e:
             utils.logger.error(f"[CDPBrowserManager] 清理资源时出错: {e}")

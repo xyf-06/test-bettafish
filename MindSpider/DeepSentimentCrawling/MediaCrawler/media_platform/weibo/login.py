@@ -43,11 +43,11 @@ class WeiboLogin(AbstractLogin):
         self.cookie_str = cookie_str
         self.weibo_sso_login_url = "https://passport.weibo.com/sso/signin?entry=miniblog&source=miniblog"
 
-    async def begin(self):
+    async def begin(self, force_qrcode: bool = False):
         """Start login weibo"""
         utils.logger.info("[WeiboLogin.begin] Begin login weibo ...")
         if config.LOGIN_TYPE == "qrcode":
-            await self.login_by_qrcode()
+            await self.login_by_qrcode(force_qrcode=force_qrcode)
         elif config.LOGIN_TYPE == "phone":
             await self.login_by_mobile()
         elif config.LOGIN_TYPE == "cookie":
@@ -73,9 +73,60 @@ class WeiboLogin(AbstractLogin):
             return True
         return False
 
-    async def login_by_qrcode(self):
+    async def has_cached_login_state(self) -> bool:
+        """Return True when the current browser profile already contains Weibo login cookies."""
+        current_cookie = await self.browser_context.cookies()
+        _, cookie_dict = utils.convert_cookies(current_cookie)
+        if bool(
+            cookie_dict.get("SSOLoginState")
+            or cookie_dict.get("SUB")
+            or cookie_dict.get("SUBP")
+            or cookie_dict.get("ALF")
+            or cookie_dict.get("M_WEIBOCN_PARAMS")
+            or cookie_dict.get("WBPSESS")
+        ):
+            return True
+        return await self._page_looks_logged_in()
+
+    async def _page_looks_logged_in(self) -> bool:
+        """Detect an already-open logged-in Weibo page when cookies use unexpected names."""
+        try:
+            return bool(await self.context_page.evaluate(
+                """() => {
+                    const text = document.body ? document.body.innerText || "" : "";
+                    const loggedInText = /(消息|私信|我的首页|我的关注|个人主页|发布|关注|粉丝)/;
+                    const loggedOutText = /(扫码登录|账号登录|验证码登录|登录[/]注册|立即登录)/;
+                    const selectors = [
+                        'a[href*="/u/"]',
+                        'a[href*="/profile"]',
+                        '[class*="avatar"]',
+                        '[class*="Avatar"]',
+                        '[alt*="头像"]'
+                    ];
+                    const isVisible = (el) => {
+                        const style = window.getComputedStyle(el);
+                        const rect = el.getBoundingClientRect();
+                        return style.display !== "none" && style.visibility !== "hidden" && rect.width > 0 && rect.height > 0;
+                    };
+                    if (selectors.some((selector) => Array.from(document.querySelectorAll(selector)).some(isVisible))) {
+                        return true;
+                    }
+                    if (loggedInText.test(text) && !loggedOutText.test(text)) {
+                        return true;
+                    }
+                    return false;
+                }"""
+            ))
+        except Exception:
+            return False
+
+    async def login_by_qrcode(self, force_qrcode: bool = False):
         """login weibo website and keep webdriver login state"""
         utils.logger.info("[WeiboLogin.login_by_qrcode] Begin login weibo by qrcode ...")
+        if not force_qrcode and await self.has_cached_login_state():
+            utils.logger.info("[WeiboLogin.login_by_qrcode] Cached/profile login state found; skip qrcode login.")
+            return
+
         await self.context_page.goto(self.weibo_sso_login_url)
         # find login qrcode
         qrcode_img_selector = "xpath=//img[@class='w-full h-full']"
@@ -85,7 +136,7 @@ class WeiboLogin(AbstractLogin):
         )
         if not base64_qrcode_img:
             utils.logger.info("[WeiboLogin.login_by_qrcode] login failed , have not found qrcode please check ....")
-            sys.exit()
+            sys.exit(1)
 
         # show login qrcode
         partial_show_qrcode = functools.partial(utils.show_qrcode, base64_qrcode_img)
@@ -102,7 +153,7 @@ class WeiboLogin(AbstractLogin):
             await self.check_login_state(no_logged_in_session)
         except RetryError:
             utils.logger.info("[WeiboLogin.login_by_qrcode] Login weibo failed by qrcode login method ...")
-            sys.exit()
+            sys.exit(1)
 
         wait_redirect_seconds = 5
         utils.logger.info(

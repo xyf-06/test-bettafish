@@ -31,7 +31,10 @@ from model.m_zhihu import ZhihuContent, ZhihuCreator
 from proxy.proxy_ip_pool import IpInfoModel, create_ip_pool
 from store import zhihu as zhihu_store
 from tools import utils
+from tools.browser_launcher import CDPProfileBusyError
 from tools.cdp_browser import CDPBrowserManager
+from tools.crawler_limits import bounded_items
+from tools.session_probe import choose_login_action, probe_login_state
 from var import crawler_type_var, source_keyword_var
 
 from .client import ZhiHuClient
@@ -94,7 +97,15 @@ class ZhihuCrawler(AbstractCrawler):
 
             # Create a client to interact with the zhihu website.
             self.zhihu_client = await self.create_zhihu_client(httpx_proxy_format)
-            if not await self.zhihu_client.pong():
+            probe = await probe_login_state("zhihu", self.zhihu_client.pong)
+            decision = choose_login_action(
+                probe,
+                os.getenv("MINDSPIDER_ALLOW_INTERACTIVE_LOGIN", "").lower()
+                in {"1", "true", "yes", "on"},
+            )
+            if decision.action == "fail":
+                raise RuntimeError(decision.error)
+            if decision.action == "interactive_login":
                 login_obj = ZhiHuLogin(
                     login_type=config.LOGIN_TYPE,
                     login_phone="",  # input your phone number
@@ -136,18 +147,15 @@ class ZhihuCrawler(AbstractCrawler):
         """Search for notes and retrieve their comment information."""
         utils.logger.info("[ZhihuCrawler.search] Begin search zhihu keywords")
         zhihu_limit_count = 20  # zhihu limit page fixed value
-        if config.CRAWLER_MAX_NOTES_COUNT < zhihu_limit_count:
-            config.CRAWLER_MAX_NOTES_COUNT = zhihu_limit_count
         start_page = config.START_PAGE
         for keyword in config.KEYWORDS.split(","):
             source_keyword_var.set(keyword)
             utils.logger.info(
                 f"[ZhihuCrawler.search] Current search keyword: {keyword}"
             )
-            page = 1
-            while (
-                page - start_page + 1
-            ) * zhihu_limit_count <= config.CRAWLER_MAX_NOTES_COUNT:
+            page = start_page
+            kept_count = 0
+            while kept_count < config.CRAWLER_MAX_NOTES_COUNT:
                 if page < start_page:
                     utils.logger.info(f"[ZhihuCrawler.search] Skip page {page}")
                     page += 1
@@ -175,8 +183,15 @@ class ZhihuCrawler(AbstractCrawler):
                     utils.logger.info(f"[ZhihuCrawler.search] Sleeping for {config.CRAWLER_MAX_SLEEP_SEC} seconds after page {page-1}")
                     
                     page += 1
+                    content_list = bounded_items(
+                        content_list,
+                        config.CRAWLER_MAX_NOTES_COUNT,
+                        kept_count,
+                    )
                     for content in content_list:
                         await zhihu_store.update_zhihu_content(content)
+
+                    kept_count += len(content_list)
 
                     await self.batch_get_content_comments(content_list)
                 except DataFetchError:
@@ -463,8 +478,18 @@ class ZhihuCrawler(AbstractCrawler):
 
             return browser_context
 
+        except CDPProfileBusyError:
+            failed_manager = self.cdp_manager
+            self.cdp_manager = None
+            if failed_manager:
+                await failed_manager.cleanup()
+            raise
         except Exception as e:
             utils.logger.error(f"[ZhihuCrawler] CDP模式启动失败，回退到标准模式: {e}")
+            failed_manager = self.cdp_manager
+            self.cdp_manager = None
+            if failed_manager:
+                await failed_manager.cleanup()
             # 回退到标准模式
             chromium = playwright.chromium
             return await self.launch_browser(
@@ -478,5 +503,7 @@ class ZhihuCrawler(AbstractCrawler):
             await self.cdp_manager.cleanup()
             self.cdp_manager = None
         else:
-            await self.browser_context.close()
+            browser_context = getattr(self, "browser_context", None)
+            if browser_context:
+                await browser_context.close()
         utils.logger.info("[ZhihuCrawler.close] Browser context closed ...")

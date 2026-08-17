@@ -30,11 +30,14 @@ from model.m_xiaohongshu import NoteUrlInfo, CreatorUrlInfo
 from proxy.proxy_ip_pool import IpInfoModel, create_ip_pool
 from store import xhs as xhs_store
 from tools import utils
+from tools.browser_launcher import CDPProfileBusyError
 from tools.cdp_browser import CDPBrowserManager
+from tools.crawler_limits import bounded_items
+from tools.session_probe import choose_login_action, probe_login_state
 from var import crawler_type_var, source_keyword_var
 
 from .client import XiaoHongShuClient
-from .exception import DataFetchError
+from .exception import DataFetchError, VerificationRequired
 from .field import SearchSortType
 from .help import parse_note_info_from_note_url, parse_creator_info_from_url, get_search_id
 from .login import XiaoHongShuLogin
@@ -87,7 +90,19 @@ class XiaoHongShuCrawler(AbstractCrawler):
 
             # Create a client to interact with the xiaohongshu website.
             self.xhs_client = await self.create_xhs_client(httpx_proxy_format)
-            if not await self.xhs_client.pong():
+            probe = await self.xhs_client.combined_login_probe()
+            decision = choose_login_action(
+                probe,
+                interactive_allowed=os.getenv("MINDSPIDER_ALLOW_INTERACTIVE_LOGIN", "").lower()
+                in {"1", "true", "yes", "on"},
+            )
+            if decision.action == "interactive_verification":
+                await self.recover_verification_once(
+                    VerificationRequired(decision.error or "verification required")
+                )
+            if decision.action == "fail":
+                raise RuntimeError(decision.error)
+            if decision.action == "interactive_login":
                 login_obj = XiaoHongShuLogin(
                     login_type=config.LOGIN_TYPE,
                     login_phone="",  # input your phone number
@@ -117,15 +132,14 @@ class XiaoHongShuCrawler(AbstractCrawler):
         """Search for notes and retrieve their comment information."""
         utils.logger.info("[XiaoHongShuCrawler.search] Begin search xiaohongshu keywords")
         xhs_limit_count = 20  # xhs limit page fixed value
-        if config.CRAWLER_MAX_NOTES_COUNT < xhs_limit_count:
-            config.CRAWLER_MAX_NOTES_COUNT = xhs_limit_count
         start_page = config.START_PAGE
         for keyword in config.KEYWORDS.split(","):
             source_keyword_var.set(keyword)
             utils.logger.info(f"[XiaoHongShuCrawler.search] Current search keyword: {keyword}")
-            page = 1
+            page = start_page
             search_id = get_search_id()
-            while (page - start_page + 1) * xhs_limit_count <= config.CRAWLER_MAX_NOTES_COUNT:
+            kept_count = 0
+            while kept_count < config.CRAWLER_MAX_NOTES_COUNT:
                 if page < start_page:
                     utils.logger.info(f"[XiaoHongShuCrawler.search] Skip page {page}")
                     page += 1
@@ -135,16 +149,40 @@ class XiaoHongShuCrawler(AbstractCrawler):
                     utils.logger.info(f"[XiaoHongShuCrawler.search] search xhs keyword: {keyword}, page: {page}")
                     note_ids: List[str] = []
                     xsec_tokens: List[str] = []
-                    notes_res = await self.xhs_client.get_note_by_keyword(
-                        keyword=keyword,
-                        search_id=search_id,
-                        page=page,
-                        sort=(SearchSortType(config.SORT_TYPE) if config.SORT_TYPE != "" else SearchSortType.GENERAL),
-                    )
-                    utils.logger.info(f"[XiaoHongShuCrawler.search] Search notes res:{notes_res}")
-                    if not notes_res or not notes_res.get("has_more", False):
+                    search_arguments = {
+                        "keyword": keyword,
+                        "search_id": search_id,
+                        "page": page,
+                        "sort": (
+                            SearchSortType(config.SORT_TYPE)
+                            if config.SORT_TYPE != ""
+                            else SearchSortType.GENERAL
+                        ),
+                    }
+                    try:
+                        notes_res = await self.xhs_client.get_note_by_keyword(
+                            **search_arguments
+                        )
+                    except VerificationRequired as exc:
+                        await self.recover_verification_once(exc)
+                        notes_res = await self.xhs_client.get_note_by_keyword(
+                            **search_arguments
+                        )
+                    if not notes_res:
                         utils.logger.info("No more content!")
                         break
+                    post_items = [
+                        post_item
+                        for post_item in notes_res.get("items", [])
+                        if post_item.get("model_type") not in ("rec_query", "hot_query")
+                    ]
+                    if not post_items:
+                        break
+                    post_items = bounded_items(
+                        post_items,
+                        config.CRAWLER_MAX_NOTES_COUNT,
+                        kept_count,
+                    )
                     semaphore = asyncio.Semaphore(config.MAX_CONCURRENCY_NUM)
                     task_list = [
                         self.get_note_detail_async_task(
@@ -152,7 +190,7 @@ class XiaoHongShuCrawler(AbstractCrawler):
                             xsec_source=post_item.get("xsec_source"),
                             xsec_token=post_item.get("xsec_token"),
                             semaphore=semaphore,
-                        ) for post_item in notes_res.get("items", {}) if post_item.get("model_type") not in ("rec_query", "hot_query")
+                        ) for post_item in post_items
                     ]
                     note_details = await asyncio.gather(*task_list)
                     for note_detail in note_details:
@@ -161,9 +199,11 @@ class XiaoHongShuCrawler(AbstractCrawler):
                             await self.get_notice_media(note_detail)
                             note_ids.append(note_detail.get("note_id"))
                             xsec_tokens.append(note_detail.get("xsec_token"))
+                            kept_count += 1
                     page += 1
-                    utils.logger.info(f"[XiaoHongShuCrawler.search] Note details: {note_details}")
                     await self.batch_get_note_comments(note_ids, xsec_tokens)
+                    if not notes_res.get("has_more", False):
+                        break
                     
                     # Sleep after each page navigation
                     await asyncio.sleep(config.CRAWLER_MAX_SLEEP_SEC)
@@ -171,6 +211,46 @@ class XiaoHongShuCrawler(AbstractCrawler):
                 except DataFetchError:
                     utils.logger.error("[XiaoHongShuCrawler.search] Get note detail error")
                     break
+
+    async def recover_verification_once(self, error: VerificationRequired) -> bool:
+        interactive_allowed = os.getenv(
+            "MINDSPIDER_ALLOW_INTERACTIVE_LOGIN", ""
+        ).lower() in {"1", "true", "yes", "on"}
+        if not interactive_allowed or getattr(
+            self, "_verification_recovery_attempted", False
+        ):
+            raise error
+
+        self._verification_recovery_attempted = True
+        timeout_sec = self._verification_wait_seconds()
+        try:
+            await asyncio.wait_for(
+                self.wait_for_verification(), timeout=timeout_sec + 1.0
+            )
+        except asyncio.TimeoutError as exc:
+            raise VerificationRequired("Xiaohongshu verification window expired") from exc
+
+        await self.xhs_client.update_cookies(self.browser_context)
+        if await self.xhs_client._api_probe_has_items() is not True:
+            raise error
+        return True
+
+    async def wait_for_verification(self) -> None:
+        wait_sec = self._verification_wait_seconds()
+        utils.logger.info(
+            "[XiaoHongShuCrawler] waiting for bounded interactive verification"
+        )
+        await self.context_page.wait_for_timeout(wait_sec * 1000)
+
+    @staticmethod
+    def _verification_wait_seconds() -> float:
+        try:
+            configured = float(
+                os.getenv("MINDSPIDER_VERIFICATION_WAIT_SEC", "120")
+            )
+        except (TypeError, ValueError):
+            configured = 120.0
+        return min(300.0, max(1.0, configured))
 
     async def get_creators_and_notes(self) -> None:
         """Get creator's notes and retrieve their comment information."""
@@ -420,8 +500,18 @@ class XiaoHongShuCrawler(AbstractCrawler):
 
             return browser_context
 
+        except CDPProfileBusyError:
+            failed_manager = self.cdp_manager
+            self.cdp_manager = None
+            if failed_manager:
+                await failed_manager.cleanup()
+            raise
         except Exception as e:
             utils.logger.error(f"[XiaoHongShuCrawler] CDP模式启动失败，回退到标准模式: {e}")
+            failed_manager = self.cdp_manager
+            self.cdp_manager = None
+            if failed_manager:
+                await failed_manager.cleanup()
             # 回退到标准模式
             chromium = playwright.chromium
             return await self.launch_browser(chromium, playwright_proxy, user_agent, headless)
@@ -433,7 +523,9 @@ class XiaoHongShuCrawler(AbstractCrawler):
             await self.cdp_manager.cleanup()
             self.cdp_manager = None
         else:
-            await self.browser_context.close()
+            browser_context = getattr(self, "browser_context", None)
+            if browser_context:
+                await browser_context.close()
         utils.logger.info("[XiaoHongShuCrawler.close] Browser context closed ...")
 
     async def get_notice_media(self, note_detail: Dict):

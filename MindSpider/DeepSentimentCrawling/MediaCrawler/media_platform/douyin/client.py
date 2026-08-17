@@ -12,18 +12,44 @@ import asyncio
 import copy
 import json
 import urllib.parse
-from typing import Any, Callable, Dict, Union, Optional
+from typing import Any, Callable, Dict, Union, Optional, Mapping
 
 import httpx
 from playwright.async_api import BrowserContext
 
 from base.base_crawler import AbstractApiClient
 from tools import utils
+from tools.response_diagnostics import summarize_response
 from var import request_keyword_var
 
 from .exception import *
 from .field import *
 from .help import *
+
+
+def _as_request_value(value: Any, default: str = "") -> str:
+    if value is None:
+        return default
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    return str(value)
+
+
+def _extract_web_id_from_local_storage(local_storage: Mapping[str, Any]) -> Optional[str]:
+    for key in sorted(local_storage):
+        if not str(key).startswith("__tea_cache_tokens_"):
+            continue
+        try:
+            value = json.loads(str(local_storage[key]))
+        except (TypeError, ValueError):
+            continue
+        if not isinstance(value, dict):
+            continue
+        for field in ("user_unique_id", "web_id"):
+            candidate = str(value.get(field) or "").strip()
+            if candidate.isdigit():
+                return candidate
+    return None
 
 
 class DouYinClient(AbstractApiClient):
@@ -56,6 +82,41 @@ class DouYinClient(AbstractApiClient):
             return
         headers = headers or self.headers
         local_storage: Dict = await self.playwright_page.evaluate("() => window.localStorage")  # type: ignore
+        browser_profile: Dict = await self.playwright_page.evaluate(
+            """() => {
+                const nav = window.navigator || {};
+                const ua = nav.userAgent || "";
+                const chrome = ua.match(/Chrome\\/([\\d.]+)/);
+                const connection = nav.connection || {};
+                const platform = nav.platform || "";
+                const screenValue = window.screen || {};
+                const isWindows = /Win/i.test(platform) || /Windows/i.test(ua);
+                const isMac = /Mac/i.test(platform) || /Mac OS/i.test(ua);
+                return {
+                    browser_language: nav.language || "zh-CN",
+                    browser_platform: platform || (isWindows ? "Win32" : "MacIntel"),
+                    browser_name: "Chrome",
+                    browser_version: chrome ? chrome[1] : "",
+                    browser_online: nav.onLine,
+                    engine_name: "Blink",
+                    engine_version: chrome ? chrome[1] : "",
+                    os_name: isWindows ? "Windows" : (isMac ? "Mac OS" : ""),
+                    os_version: isWindows ? "10" : (isMac ? "10.15.7" : ""),
+                    cpu_core_num: nav.hardwareConcurrency,
+                    device_memory: nav.deviceMemory,
+                    screen_width: screenValue.width || window.innerWidth,
+                    screen_height: screenValue.height || window.innerHeight,
+                    downlink: connection.downlink,
+                    effective_type: connection.effectiveType || "4g",
+                    round_trip_time: connection.rtt,
+                };
+            }"""
+        )  # type: ignore
+        webid = (
+            _extract_web_id_from_local_storage(local_storage)
+            or self.cookie_dict.get("webid")
+            or get_web_id()
+        )
         common_params = {
             "device_platform": "webapp",
             "aid": "6383",
@@ -64,27 +125,93 @@ class DouYinClient(AbstractApiClient):
             "version_name": "19.6.0",
             "update_version_code": "170400",
             "pc_client_type": "1",
+            "pc_libra_divert": _as_request_value(
+                browser_profile.get("os_name"), "Windows"
+            ),
+            "support_h265": "1",
+            "support_dash": "1",
             "cookie_enabled": "true",
-            "browser_language": "zh-CN",
-            "browser_platform": "MacIntel",
-            "browser_name": "Chrome",
-            "browser_version": "125.0.0.0",
-            "browser_online": "true",
-            "engine_name": "Blink",
-            "os_name": "Mac OS",
-            "os_version": "10.15.7",
-            "cpu_core_num": "8",
-            "device_memory": "8",
-            "engine_version": "109.0",
+            "browser_language": _as_request_value(
+                browser_profile.get("browser_language"), "zh-CN"
+            ),
+            "browser_platform": _as_request_value(
+                browser_profile.get("browser_platform"), "Win32"
+            ),
+            "browser_name": _as_request_value(
+                browser_profile.get("browser_name"), "Chrome"
+            ),
+            "browser_version": _as_request_value(
+                browser_profile.get("browser_version"), "125.0.0.0"
+            ),
+            "browser_online": _as_request_value(
+                browser_profile.get("browser_online"), "true"
+            ),
+            "engine_name": _as_request_value(
+                browser_profile.get("engine_name"), "Blink"
+            ),
+            "os_name": _as_request_value(browser_profile.get("os_name"), "Windows"),
+            "os_version": _as_request_value(browser_profile.get("os_version"), "10"),
+            "cpu_core_num": _as_request_value(
+                browser_profile.get("cpu_core_num")
+                or self.cookie_dict.get("device_web_cpu_core"),
+                "8",
+            ),
+            "device_memory": _as_request_value(
+                browser_profile.get("device_memory")
+                or self.cookie_dict.get("device_web_memory_size"),
+                "8",
+            ),
+            "engine_version": _as_request_value(
+                browser_profile.get("engine_version"), "125.0.0.0"
+            ),
             "platform": "PC",
-            "screen_width": "2560",
-            "screen_height": "1440",
-            'effective_type': '4g',
-            "round_trip_time": "50",
-            "webid": get_web_id(),
-            "msToken": local_storage.get("xmst"),
+            "screen_width": _as_request_value(
+                browser_profile.get("screen_width"), "1920"
+            ),
+            "screen_height": _as_request_value(
+                browser_profile.get("screen_height"), "1080"
+            ),
+            "downlink": _as_request_value(browser_profile.get("downlink"), "10"),
+            'effective_type': _as_request_value(
+                browser_profile.get("effective_type"), "4g"
+            ),
+            "round_trip_time": _as_request_value(
+                browser_profile.get("round_trip_time"), "50"
+            ),
+            "webid": webid,
         }
+        ms_token = local_storage.get("xmst") or self.cookie_dict.get("msToken")
+        if ms_token:
+            common_params["msToken"] = str(ms_token)
+        uifid = self.cookie_dict.get("UIFID") or self.cookie_dict.get("UIFID_TEMP")
+        if uifid:
+            common_params["uifid"] = str(uifid)
+        verify_fp = self.cookie_dict.get("s_v_web_id")
+        if verify_fp:
+            common_params["verifyFp"] = str(verify_fp)
+            common_params["fp"] = str(verify_fp)
         params.update(common_params)
+        request_summary = {
+            "offset": params.get("offset"),
+            "count": params.get("count"),
+            "search_source": params.get("search_source"),
+            "from_group_id": params.get("from_group_id"),
+            "need_filter_settings": params.get("need_filter_settings"),
+            "list_type": params.get("list_type"),
+            "search_id_present": bool(params.get("search_id")),
+            "webid": params.get("webid"),
+            "has_msToken": "msToken" in params,
+            "has_uifid": "uifid" in params,
+            "has_verifyFp": "verifyFp" in params,
+            "browser_version": params.get("browser_version"),
+            "browser_platform": params.get("browser_platform"),
+            "os_name": params.get("os_name"),
+            "pc_libra_divert": params.get("pc_libra_divert"),
+        }
+        utils.logger.info(
+            "[DouYinClient.request] request_summary=%s",
+            request_summary,
+        )
         query_string = urllib.parse.urlencode(params)
 
         # 20240927 a-bogus更新（JS版本）
@@ -99,11 +226,55 @@ class DouYinClient(AbstractApiClient):
             response = await client.request(method, url, timeout=self.timeout, **kwargs)
         try:
             if response.text == "" or response.text == "blocked":
-                utils.logger.error(f"request params incrr, response.text: {response.text}")
-                raise Exception("account blocked")
-            return response.json()
+                raise DataFetchError("empty or blocked response")
+            payload = response.json()
+            if isinstance(payload, dict):
+                search_nil_info = payload.get("search_nil_info")
+                business_summary = {
+                    "status_code": payload.get("status_code"),
+                    "has_more": payload.get("has_more"),
+                    "data_count": len(payload.get("data") or []),
+                    "search_nil_info_type": type(search_nil_info).__name__,
+                    "search_nil_info_keys": sorted(search_nil_info.keys())
+                    if isinstance(search_nil_info, dict)
+                    else [],
+                }
+                utils.logger.info(
+                    "[DouYinClient.request] business_summary=%s",
+                    business_summary,
+                )
+            utils.logger.info(
+                "[DouYinClient.request] response_shape=%s",
+                summarize_response(response.status_code, payload),
+            )
+            return payload
         except Exception as e:
-            raise DataFetchError(f"{e}, {response.text}")
+            if isinstance(e, DataFetchError):
+                raise
+            raise DataFetchError(f"{type(e).__name__}: response shape unavailable") from e
+
+    @staticmethod
+    def parse_douyin_search_response(payload):
+        if not isinstance(payload, dict) or "data" not in payload:
+            raise ResponseSchemaChanged("Douyin search response is missing data")
+        items = payload.get("data")
+        if items is None:
+            return []
+        if not isinstance(items, list):
+            raise ResponseSchemaChanged("Douyin search data is not a list")
+        parsed = []
+        for item in items:
+            if not isinstance(item, dict):
+                raise ResponseSchemaChanged("Douyin search item is not an object")
+            info = item.get("aweme_info")
+            if info is None:
+                mix = item.get("aweme_mix_info") or {}
+                mix_items = mix.get("mix_items") if isinstance(mix, dict) else None
+                info = mix_items[0] if isinstance(mix_items, list) and mix_items else None
+            if not isinstance(info, dict) or not str(info.get("aweme_id") or "").strip():
+                raise ResponseSchemaChanged("Douyin search item is missing aweme_id")
+            parsed.append(info)
+        return parsed
 
     async def get(self, uri: str, params: Optional[Dict] = None, headers: Optional[Dict] = None):
         """
@@ -154,20 +325,27 @@ class DouYinClient(AbstractApiClient):
             'search_channel': search_channel.value,
             'enable_history': '1',
             'keyword': keyword,
-            'search_source': 'tab_search',
+            'search_source': 'normal_search',
             'query_correct_type': '1',
             'is_filter_search': '0',
-            'from_group_id': '7378810571505847586',
+            # Douyin web search keeps this source-context slot empty for normal
+            # keyword searches. Do not paste a captured group id here; a fixed
+            # id makes the request fingerprint stale and platform-specific.
+            'from_group_id': '',
+            'disable_rs': '0',
             'offset': offset,
-            'count': '15',
-            'need_filter_settings': '1',
-            'list_type': 'multi',
+            'count': '10',
+            'need_filter_settings': '0',
+            'list_type': 'single',
+            'pc_search_top_1_params': json.dumps(
+                {"enable_ai_search_top_1": 1},
+                separators=(",", ":"),
+            ),
             'search_id': search_id,
         }
         if sort_type.value != SearchSortType.GENERAL.value or publish_time.value != PublishTimeType.UNLIMITED.value:
             query_params["filter_selected"] = json.dumps({"sort_type": str(sort_type.value), "publish_time": str(publish_time.value)})
-            query_params["is_filter_search"] = 1
-            query_params["search_source"] = "tab_search"
+            query_params["is_filter_search"] = "1"
         referer_url = f"https://www.douyin.com/search/{keyword}?aid=f594bbd9-a0e2-4651-9319-ebe3cb6298c1&type=general"
         headers = copy.copy(self.headers)
         headers["Referer"] = urllib.parse.quote(referer_url, safe=':/')
@@ -349,3 +527,6 @@ class DouYinClient(AbstractApiClient):
             except Exception as e:
                 utils.logger.error(f"[DouYinClient.resolve_short_url] Failed to resolve short URL: {e}")
                 return ""
+
+
+parse_douyin_search_response = DouYinClient.parse_douyin_search_response

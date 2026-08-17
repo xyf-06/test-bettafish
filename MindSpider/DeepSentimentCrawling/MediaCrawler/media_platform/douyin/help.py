@@ -17,6 +17,7 @@
 
 import random
 import re
+from pathlib import Path
 from typing import Optional
 
 import execjs
@@ -25,7 +26,8 @@ from playwright.async_api import Page
 from model.m_douyin import VideoUrlInfo, CreatorUrlInfo
 from tools.crawler_util import extract_url_params_to_dict
 
-douyin_sign_obj = execjs.compile(open('libs/douyin.js', encoding='utf-8-sig').read())
+_DOUYIN_JS_PATH = Path(__file__).resolve().parents[2] / "libs" / "douyin.js"
+douyin_sign_obj = execjs.compile(_DOUYIN_JS_PATH.read_text(encoding="utf-8-sig"))
 
 def get_web_id():
     """

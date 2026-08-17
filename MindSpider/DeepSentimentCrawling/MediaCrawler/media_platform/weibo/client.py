@@ -61,6 +61,13 @@ class WeiboClient:
         data: Dict = response.json()
         ok_code = data.get("ok")
         if ok_code == 0:  # response error
+            payload = data.get("data")
+            if (
+                "/api/container/getIndex" in url
+                and isinstance(payload, dict)
+                and payload.get("cards") == []
+            ):
+                return payload
             utils.logger.error(f"[WeiboClient.request] request {method}:{url} err, res:{data}")
             raise DataFetchError(data.get("msg", "response error"))
         elif ok_code != 1:  # unknown error
