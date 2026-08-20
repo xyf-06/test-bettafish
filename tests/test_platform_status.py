@@ -20,6 +20,10 @@ def test_platform_state_accepts_expected_execution_path():
     assert state == "completed"
 
 
+def test_waiting_login_can_fail_when_interactive_browser_process_fails():
+    assert transition_platform_state("waiting_login", "failed") == "failed"
+
+
 @pytest.mark.parametrize(
     ("rows", "expected"),
     [

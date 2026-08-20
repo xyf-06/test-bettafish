@@ -10,6 +10,10 @@ import re
 from dataclasses import dataclass
 from typing import Any, Dict, Iterable, List, Sequence
 
+DEFAULT_MAX_SOURCE_TITLE_CHARS = 300
+DEFAULT_MAX_SOURCE_CONTENT_CHARS = 1200
+DEFAULT_MAX_SOURCE_URL_CHARS = 500
+
 
 class EvidenceGuardError(ValueError):
     """Raised when generated text is not grounded in raw search evidence."""
@@ -58,14 +62,34 @@ _ASCII_TERM_RE = re.compile(r"[A-Za-z][A-Za-z0-9_+-]{2,}")
 _MARKDOWN_PREFIX_RE = re.compile(r"^\s*(?:[-*+]\s+|>\s*|\d+[.)]\s*)+")
 
 
-def build_evidence_pack(raw_sources: Iterable[Dict[str, Any]], max_sources: int = 30) -> EvidencePack:
+def _truncate_source_field(value: str, max_chars: int) -> str:
+    if max_chars <= 0:
+        return ""
+    if len(value) <= max_chars:
+        return value
+
+    marker = f"\n[截断：原始长度 {len(value)} 字符，仅保留前 {max_chars} 字符用于提示词]"
+    keep_chars = max(0, max_chars - len(marker))
+    return value[:keep_chars].rstrip() + marker
+
+
+def build_evidence_pack(
+    raw_sources: Iterable[Dict[str, Any]],
+    max_sources: int = 30,
+    max_title_chars: int = DEFAULT_MAX_SOURCE_TITLE_CHARS,
+    max_content_chars: int = DEFAULT_MAX_SOURCE_CONTENT_CHARS,
+    max_url_chars: int = DEFAULT_MAX_SOURCE_URL_CHARS,
+) -> EvidencePack:
     sources: List[EvidenceSource] = []
     for index, raw in enumerate(raw_sources or [], 1):
         if index > max_sources:
             break
-        title = str(raw.get("title") or "").strip()
-        content = str(raw.get("content") or raw.get("raw_content") or "").strip()
-        url = str(raw.get("url") or "").strip()
+        title = _truncate_source_field(str(raw.get("title") or "").strip(), max_title_chars)
+        content = _truncate_source_field(
+            str(raw.get("content") or raw.get("raw_content") or "").strip(),
+            max_content_chars,
+        )
+        url = _truncate_source_field(str(raw.get("url") or "").strip(), max_url_chars)
         if not (title or content or url):
             continue
         sources.append(EvidenceSource(f"S{len(sources) + 1}", title=title, content=content, url=url))

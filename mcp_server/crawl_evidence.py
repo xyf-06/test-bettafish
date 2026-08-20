@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import sqlite3
 import uuid
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional
@@ -32,6 +32,10 @@ class EvidenceLink:
     relevance_score: float
     accepted: bool
     rejection_reason: Optional[str] = None
+    fetch_source: str = "api"
+    job_id: str = ""
+    query_keyword: str = ""
+    source_url: str = ""
 
 
 @dataclass(frozen=True)
@@ -42,7 +46,7 @@ class _SourceSpec:
     content_expression: str
     url_expression: str
     keyword_column: str = "source_keyword"
-    fetched_column: str = "add_ts"
+    fetched_column: str = "last_modify_ts"
 
 
 _CONTENT_SOURCES = {
@@ -106,15 +110,19 @@ class CrawlEvidenceRepository:
                 """
                 CREATE TABLE IF NOT EXISTS crawl_evidence_links (
                     evidence_id TEXT PRIMARY KEY,
+                    job_id TEXT NOT NULL,
                     crawl_id TEXT NOT NULL,
                     contract_id TEXT NOT NULL,
                     platform TEXT NOT NULL,
                     content_type TEXT NOT NULL,
                     source_id TEXT NOT NULL,
                     requested_keyword TEXT NOT NULL,
+                    query_keyword TEXT NOT NULL,
                     fetched_at TEXT NOT NULL,
+                    source_url TEXT NOT NULL,
                     relevance_score REAL NOT NULL,
                     accepted INTEGER NOT NULL,
+                    fetch_source TEXT NOT NULL DEFAULT 'api',
                     rejection_reason TEXT,
                     created_at TEXT NOT NULL
                 );
@@ -129,6 +137,23 @@ class CrawlEvidenceRepository:
                     ON crawl_evidence_links(contract_id, crawl_id);
                 """
             )
+            columns = {
+                row[1]
+                for row in connection.execute(
+                    "PRAGMA table_info(crawl_evidence_links)"
+                ).fetchall()
+            }
+            migrations = {
+                "job_id": "TEXT NOT NULL DEFAULT ''",
+                "query_keyword": "TEXT NOT NULL DEFAULT ''",
+                "fetch_source": "TEXT NOT NULL DEFAULT 'api'",
+                "source_url": "TEXT NOT NULL DEFAULT ''",
+            }
+            for column, definition in migrations.items():
+                if column not in columns:
+                    connection.execute(
+                        f"ALTER TABLE crawl_evidence_links ADD COLUMN {column} {definition}"
+                    )
 
     def link_for_job(self, store: CrawlJobStore, link: EvidenceLink) -> Dict[str, Any]:
         snapshot = store.get_crawl(link.crawl_id)
@@ -141,9 +166,16 @@ class CrawlEvidenceRepository:
             raise EvidenceOwnershipError(
                 f"Platform {link.platform} does not belong to {link.crawl_id}"
             )
-        return self.link_existing(link)
+        return self.link_existing(
+            replace(
+                link,
+                job_id=snapshot["job_id"],
+                query_keyword=link.query_keyword or link.requested_keyword,
+            )
+        )
 
     def link_existing(self, link: EvidenceLink) -> Dict[str, Any]:
+        job_id = str(link.job_id or f"job_legacy_{link.crawl_id}").strip()
         spec = self._source_spec(link.platform, link.content_type)
         connection = self._connection_factory()
         try:
@@ -153,24 +185,34 @@ class CrawlEvidenceRepository:
                 raise SourceContentNotFound(
                     f"Unknown source content: {link.platform}/{link.content_type}/{link.source_id}"
                 )
+            source_url = str(link.source_url or source["source_url"] or "").strip()
+            if link.accepted and not source_url:
+                raise EvidenceOwnershipError("Accepted evidence requires a source URL")
+            query_keyword = str(link.query_keyword or link.requested_keyword or "").strip()
+            if not query_keyword:
+                raise EvidenceOwnershipError("Evidence query_keyword is required")
             evidence_id = f"evidence_{uuid.uuid4().hex}"
             connection.execute(
                 """INSERT OR IGNORE INTO crawl_evidence_links
-                   (evidence_id, crawl_id, contract_id, platform, content_type,
-                    source_id, requested_keyword, fetched_at, relevance_score,
-                    accepted, rejection_reason, created_at)
-                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                   (evidence_id, job_id, crawl_id, contract_id, platform, content_type,
+                    source_id, requested_keyword, query_keyword, fetched_at, source_url,
+                    relevance_score, accepted, fetch_source, rejection_reason, created_at)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
                 (
                     evidence_id,
+                    job_id,
                     link.crawl_id,
                     link.contract_id,
                     link.platform,
                     link.content_type,
                     str(link.source_id),
                     link.requested_keyword,
+                    query_keyword,
                     link.fetched_at,
+                    source_url,
                     float(link.relevance_score),
                     int(bool(link.accepted)),
+                    link.fetch_source,
                     link.rejection_reason,
                     _now_iso(),
                 ),
@@ -249,13 +291,20 @@ class CrawlEvidenceRepository:
 
     @staticmethod
     def _read_source(connection, spec: _SourceSpec, source_id: str):
+        columns = {
+            row[1]
+            for row in connection.execute(
+                f"PRAGMA table_info({spec.table})"
+            ).fetchall()
+        }
+        fetched_column = spec.fetched_column if spec.fetched_column in columns else "add_ts"
         return connection.execute(
             f"""SELECT CAST({spec.id_column} AS TEXT) AS source_id,
                        {spec.title_expression} AS title,
                        {spec.content_expression} AS content,
                        {spec.url_expression} AS source_url,
                        {spec.keyword_column} AS source_keyword,
-                       {spec.fetched_column} AS source_add_ts
+                       {fetched_column} AS source_add_ts
                 FROM {spec.table} WHERE {spec.id_column} = ?""",
             (source_id,),
         ).fetchone()
@@ -264,6 +313,8 @@ class CrawlEvidenceRepository:
     def _combine(link_row, source_row) -> Dict[str, Any]:
         item = dict(link_row)
         item["accepted"] = bool(item["accepted"])
+        source_url = str(item.get("source_url") or "").strip()
         item.update(dict(source_row))
+        item["source_url"] = source_url or str(item.get("source_url") or "")
         item["database_verified"] = True
         return item

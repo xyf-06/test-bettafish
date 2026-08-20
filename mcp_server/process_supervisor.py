@@ -174,6 +174,42 @@ class ProcessSupervisor:
             ).fetchall()
         return [dict(row) for row in rows]
 
+    def mark_exited(self, crawl_id: str, platform: str, pid: int) -> bool:
+        with self._connection_factory() as connection:
+            cursor = connection.execute(
+                """UPDATE crawl_processes
+                   SET cleanup_status = 'exited', cleaned_at = ?
+                   WHERE crawl_id = ? AND platform = ? AND pid = ?
+                     AND ownership = 'owned' AND cleanup_status = 'registered'""",
+                (_now_iso(), str(crawl_id), str(platform), int(pid)),
+            )
+        return cursor.rowcount == 1
+
+    def verify_crawl_exited(self, crawl_id: str) -> Dict[str, Any]:
+        rows = [
+            row
+            for row in self.list_processes(crawl_id)
+            if row["ownership"] == "owned"
+        ]
+        exited_count = 0
+        live_count = 0
+        unverified_count = 0
+        for row in rows:
+            actual = self.inspector.inspect(int(row["pid"]))
+            if self._identity_matches(row, actual):
+                live_count += 1
+            elif row["cleanup_status"] in {"exited", "terminated"}:
+                exited_count += 1
+            else:
+                unverified_count += 1
+        return {
+            "owned_count": len(rows),
+            "exited_count": exited_count,
+            "live_count": live_count,
+            "unverified_count": unverified_count,
+            "all_exited": live_count == 0 and unverified_count == 0,
+        }
+
     def cancel_crawl(self, crawl_id: str) -> Dict[str, List[int]]:
         result = {"terminated": [], "borrowed": [], "mismatched": [], "failed": []}
         rows = [

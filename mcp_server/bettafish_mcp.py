@@ -20,17 +20,29 @@ import traceback
 from datetime import datetime
 
 try:
-    from bettafish_async_jobs import DEFAULT_ASYNC_TIMEOUT_SEC, get_job_status, start_engine_job
+    from bettafish_async_jobs import (
+        DEFAULT_ASYNC_TIMEOUT_SEC,
+        _build_engine_script,
+        _query_contract_payload,
+        _validate_engine_contract,
+        execute_engine_sync,
+        get_job_status,
+        start_engine_job,
+    )
 except ImportError:
-    from mcp_server.bettafish_async_jobs import DEFAULT_ASYNC_TIMEOUT_SEC, get_job_status, start_engine_job
+    from mcp_server.bettafish_async_jobs import (
+        DEFAULT_ASYNC_TIMEOUT_SEC,
+        _build_engine_script,
+        _query_contract_payload,
+        _validate_engine_contract,
+        execute_engine_sync,
+        get_job_status,
+        start_engine_job,
+    )
 
 from mcp_server.tool_registry import lazy_structured_crawl_tools
 from mcp_server.error_codes import StructuredCrawlError
-
-if hasattr(sys.stdin, "buffer"):
-    sys.stdin = io.TextIOWrapper(sys.stdin.buffer, encoding="utf-8", errors="replace")
-if hasattr(sys.stdout, "buffer"):
-    sys.stdout = io.TextIOWrapper(sys.stdout.buffer, encoding="utf-8", errors="replace", newline="\n")
+from mcp_server.crawl_contracts import engine_tool_schema
 
 try:
     from pathlib import Path
@@ -55,6 +67,13 @@ NEGATIVE_WORDS = set([
     "反对", "质疑", "失望", "不满", "差评", "风险", "危机", "下滑", "投诉", "失败",
     "negative", "bad", "poor", "risk", "crisis", "complaint", "fail",
 ])
+
+
+def _wrap_stdio():
+    if hasattr(sys.stdin, "buffer"):
+        sys.stdin = io.TextIOWrapper(sys.stdin.buffer, encoding="utf-8", errors="replace")
+    if hasattr(sys.stdout, "buffer"):
+        sys.stdout = io.TextIOWrapper(sys.stdout.buffer, encoding="utf-8", errors="replace", newline="\n")
 
 
 def _safe_join(relative_path):
@@ -298,7 +317,7 @@ def analyze_sentiment(texts):
     return results
 
 
-def run_engine_sync(engine, query, save_report=True, timeout_sec=900):
+def run_engine_sync(engine, query, save_report=True, timeout_sec=900, query_contract=None):
     engine = (engine or "query").lower()
     module_map = {
         "query": "QueryEngine.agent",
@@ -308,18 +327,38 @@ def run_engine_sync(engine, query, save_report=True, timeout_sec=900):
     if engine not in module_map:
         raise ValueError("engine must be one of: query, media, insight")
 
+    contract = _validate_engine_contract(engine, query, query_contract)
+    contract_payload = _query_contract_payload(contract) if engine == "insight" else None
+    contract_import = (
+        "from InsightEngine.utils.query_contract import QueryContract\n"
+        if engine == "insight"
+        else ""
+    )
+    contract_setup = (
+        f"    query_contract = QueryContract.from_payload({contract_payload!r})\n"
+        if engine == "insight"
+        else ""
+    )
+    research_call = (
+        f"    result=agent.research({query!r}, query_contract=query_contract, save_report={bool(save_report)})\n"
+        if engine == "insight"
+        else f"    result=agent.research({query!r}, save_report={bool(save_report)})\n"
+    )
+
     script = (
         "import json\n"
         "import sys\n"
         "import traceback\n"
         "from {module} import DeepSearchAgent\n"
+        "{contract_import}"
         "import retry_helper\n"
         "retry_helper.LLM_RETRY_CONFIG.max_retries = 0\n"
         "retry_helper.LLM_RETRY_CONFIG.initial_delay = 0.0\n"
         "retry_helper.LLM_RETRY_CONFIG.max_delay = 0.0\n"
         "try:\n"
         "    agent=DeepSearchAgent()\n"
-        "    result=agent.research({query!r}, save_report={save_report})\n"
+        "{contract_setup}"
+        "{research_call}"
         "    print(json.dumps({{'ok':True,'engine':{engine!r},'result':result}}, ensure_ascii=False, default=str))\n"
         "except Exception as exc:\n"
         "    payload={{\n"
@@ -337,7 +376,15 @@ def run_engine_sync(engine, query, save_report=True, timeout_sec=900):
         "    }}\n"
         "    print(json.dumps(payload, ensure_ascii=False, default=str), file=sys.stderr)\n"
         "    sys.exit(1)\n"
-    ).format(module=module_map[engine], query=query, save_report=bool(save_report), engine=engine)
+    ).format(
+        module=module_map[engine],
+        query=query,
+        save_report=bool(save_report),
+        engine=engine,
+        contract_import=contract_import,
+        contract_setup=contract_setup,
+        research_call=research_call,
+    )
 
     engine_command = _resolve_engine_command()
     proc = subprocess.Popen(
@@ -388,7 +435,13 @@ def run_engine_sync(engine, query, save_report=True, timeout_sec=900):
     return result
 
 
-def start_engine(engine, query, save_report=True, timeout_sec=DEFAULT_ASYNC_TIMEOUT_SEC):
+def start_engine(
+    engine,
+    query,
+    save_report=True,
+    timeout_sec=DEFAULT_ASYNC_TIMEOUT_SEC,
+    query_contract=None,
+):
     return start_engine_job(
         project_root=Path(PROJECT_ROOT) if Path is not None else Path(PROJECT_ROOT),
         report_dirs=REPORT_DIRS,
@@ -397,10 +450,17 @@ def start_engine(engine, query, save_report=True, timeout_sec=DEFAULT_ASYNC_TIME
         query=query,
         save_report=save_report,
         timeout_sec=timeout_sec,
+        query_contract_payload=query_contract,
     )
 
 
-def run_engine(engine, query, save_report=True, timeout_sec=DEFAULT_ASYNC_TIMEOUT_SEC):
+def run_engine(
+    engine,
+    query,
+    save_report=True,
+    timeout_sec=DEFAULT_ASYNC_TIMEOUT_SEC,
+    query_contract=None,
+):
     """
     Backward-compatible async engine entrypoint.
 
@@ -413,6 +473,7 @@ def run_engine(engine, query, save_report=True, timeout_sec=DEFAULT_ASYNC_TIMEOU
         query=query,
         save_report=save_report,
         timeout_sec=timeout_sec,
+        query_contract=query_contract,
     )
 
 
@@ -463,42 +524,24 @@ TOOLS = {
     },
     "run_engine": {
         "description": "Start one BettaFish analysis engine asynchronously and return a job_id immediately. Use get_job_status and read_report to retrieve results.",
-        "inputSchema": {
-            "type": "object",
-            "properties": {
-                "engine": {"type": "string", "enum": ["query", "media", "insight"], "default": "query"},
-                "query": {"type": "string"},
-                "save_report": {"type": "boolean", "default": True},
-                "timeout_sec": {"type": "integer", "default": DEFAULT_ASYNC_TIMEOUT_SEC},
-            },
-            "required": ["query"],
-            "additionalProperties": False,
-        },
+        "inputSchema": engine_tool_schema(DEFAULT_ASYNC_TIMEOUT_SEC),
         "handler": lambda args: run_engine(
             args.get("engine", "query"),
             args["query"],
             args.get("save_report", True),
             args.get("timeout_sec", DEFAULT_ASYNC_TIMEOUT_SEC),
+            args.get("query_contract"),
         ),
     },
     "start_engine": {
         "description": "Alias of run_engine. Start one BettaFish analysis engine asynchronously and return a job_id immediately.",
-        "inputSchema": {
-            "type": "object",
-            "properties": {
-                "engine": {"type": "string", "enum": ["query", "media", "insight"], "default": "query"},
-                "query": {"type": "string"},
-                "save_report": {"type": "boolean", "default": True},
-                "timeout_sec": {"type": "integer", "default": DEFAULT_ASYNC_TIMEOUT_SEC},
-            },
-            "required": ["query"],
-            "additionalProperties": False,
-        },
+        "inputSchema": engine_tool_schema(DEFAULT_ASYNC_TIMEOUT_SEC),
         "handler": lambda args: start_engine(
             args.get("engine", "query"),
             args["query"],
             args.get("save_report", True),
             args.get("timeout_sec", DEFAULT_ASYNC_TIMEOUT_SEC),
+            args.get("query_contract"),
         ),
     },
     "get_job_status": {
@@ -577,6 +620,7 @@ def handle_request(request):
 
 
 def main():
+    _wrap_stdio()
     os.chdir(PROJECT_ROOT)
     for line in sys.stdin:
         line = line.strip()

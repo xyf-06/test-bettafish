@@ -11,6 +11,20 @@ from mcp_server import bettafish_mcp, bettafish_mcp_streamable_http
 
 
 class TestMcpEngineCommandResolution(unittest.TestCase):
+    def test_streamable_http_project_root_defaults_to_source_tree_root(self):
+        fake_cwd = r"C:\Users\admin"
+        expected_root = Path(__file__).resolve().parents[1]
+
+        with mock.patch.object(
+            bettafish_mcp_streamable_http,
+            "__file__",
+            str(expected_root / "mcp_server" / "bettafish_mcp_streamable_http.py"),
+        ):
+            project_root = bettafish_mcp_streamable_http._default_project_root()
+
+        self.assertEqual(project_root, expected_root)
+        self.assertNotEqual(project_root, Path(fake_cwd))
+
     def test_resolve_engine_command_prefers_bettafish_env_over_active_base_conda_prefix(self):
         target = r"C:\Users\admin\anaconda3\envs\bettafish\python.exe"
         base_python = r"C:\Users\admin\anaconda3\python.exe"

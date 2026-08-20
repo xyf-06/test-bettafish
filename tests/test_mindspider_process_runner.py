@@ -1,3 +1,4 @@
+import json
 import subprocess
 from pathlib import Path
 
@@ -34,6 +35,28 @@ class RecordingPopenFactory:
         return self.process
 
 
+class OutcomeWritingPopenFactory(RecordingPopenFactory):
+    def __init__(self, process, outcome):
+        super().__init__(process)
+        self.outcome = outcome
+
+    def __call__(self, argv, **kwargs):
+        outcome_path = Path(kwargs["env"]["MINDSPIDER_OUTCOME_PATH"])
+        outcome_path.write_text(json.dumps(self.outcome), encoding="utf-8")
+        return super().__call__(argv, **kwargs)
+
+
+class LogWritingPopenFactory(RecordingPopenFactory):
+    def __init__(self, process, text):
+        super().__init__(process)
+        self.text = text
+
+    def __call__(self, argv, **kwargs):
+        kwargs["stdout"].write(self.text)
+        kwargs["stdout"].flush()
+        return super().__call__(argv, **kwargs)
+
+
 class StaticInspector:
     def __init__(self, identity):
         self.identity = identity
@@ -46,6 +69,7 @@ class RecordingSupervisor:
     def __init__(self):
         self.registered = []
         self.cancelled = []
+        self.exited = []
 
     def register(self, crawl_id, platform, identity, ownership, process_role):
         self.registered.append((crawl_id, platform, identity, ownership, process_role))
@@ -53,6 +77,10 @@ class RecordingSupervisor:
     def cancel_crawl(self, crawl_id):
         self.cancelled.append(crawl_id)
         return {"terminated": [321], "borrowed": [], "mismatched": [], "failed": []}
+
+    def mark_exited(self, crawl_id, platform, pid):
+        self.exited.append((crawl_id, platform, pid))
+        return True
 
 
 class RecordingJobManager:
@@ -105,6 +133,7 @@ def test_runner_registers_owned_process_and_redacts_secrets_from_log(tmp_path):
     assert "session=secret" not in log_text
     assert "db-secret" not in log_text
     assert "<redacted>" in log_text
+    assert supervisor.exited == [("crawl-1", "wb", 321)]
 
 
 def test_runner_assigns_owned_process_to_platform_job_object(tmp_path):
@@ -175,3 +204,156 @@ def test_nonzero_exit_returns_bounded_log_tail_without_secrets(tmp_path):
     assert result.return_code == 4
     assert len(result.error or "") <= 4000
     assert "session=secret" not in (result.error or "")
+
+
+def test_runner_reads_machine_readable_redacted_platform_outcome(tmp_path):
+    outcome = {
+        "version": 1,
+        "login_state": "authenticated",
+        "fetch_state": "failed",
+        "fetch_source": "browser",
+        "response_class": "PLATFORM_API_SOFT_BLOCK",
+        "error_code": "PLATFORM_API_SOFT_BLOCK",
+        "probe_reason": "api_browser_disagreement",
+    }
+    runner = MindSpiderProcessRunner(
+        RecordingSupervisor(),
+        inspector=StaticInspector(ProcessIdentity(321, "2026-08-12T10:00:00Z", "fp")),
+        popen_factory=OutcomeWritingPopenFactory(FakeProcess(return_code=4), outcome),
+        logs_root=tmp_path / "logs",
+        base_environment={},
+    )
+
+    result = runner.run(_command(tmp_path), timeout_sec=5, crawl_id="crawl-1")
+
+    assert result.outcome == outcome
+    _, options = runner.popen_factory.calls[0]
+    assert "MINDSPIDER_OUTCOME_PATH" in options["env"]
+    assert "MINDSPIDER_OUTCOME_PATH" not in " ".join(_command(tmp_path).argv())
+
+
+def test_runner_rejects_outcome_with_unapproved_fields(tmp_path):
+    outcome = {
+        "version": 1,
+        "fetch_state": "failed",
+        "fetch_source": "none",
+        "response_class": "PLATFORM_SCHEMA_CHANGED",
+        "cookie": "secret",
+    }
+    runner = MindSpiderProcessRunner(
+        RecordingSupervisor(),
+        inspector=StaticInspector(ProcessIdentity(321, "2026-08-12T10:00:00Z", "fp")),
+        popen_factory=OutcomeWritingPopenFactory(FakeProcess(return_code=4), outcome),
+        logs_root=tmp_path / "logs",
+        base_environment={},
+    )
+
+    result = runner.run(_command(tmp_path), timeout_sec=5, crawl_id="crawl-1")
+
+    assert result.outcome is None
+
+
+@pytest.mark.parametrize(
+    ("return_code", "fetch_state"),
+    [(4, "empty"), (0, "failed")],
+)
+def test_runner_rejects_outcome_that_conflicts_with_exit_code(
+    tmp_path, return_code, fetch_state
+):
+    response_class = (
+        "PLATFORM_BUSINESS_EMPTY"
+        if fetch_state == "empty"
+        else "PLATFORM_SCHEMA_CHANGED"
+    )
+    outcome = {
+        "version": 1,
+        "login_state": "authenticated",
+        "fetch_state": fetch_state,
+        "fetch_source": "api",
+        "response_class": response_class,
+        "error_code": None if fetch_state == "empty" else response_class,
+        "probe_reason": (
+            "api_browser_both_empty" if fetch_state == "empty" else "schema_changed"
+        ),
+    }
+    runner = MindSpiderProcessRunner(
+        RecordingSupervisor(),
+        inspector=StaticInspector(ProcessIdentity(321, "2026-08-12T10:00:00Z", "fp")),
+        popen_factory=OutcomeWritingPopenFactory(
+            FakeProcess(return_code=return_code), outcome
+        ),
+        logs_root=tmp_path / "logs",
+        base_environment={},
+    )
+
+    result = runner.run(_command(tmp_path), timeout_sec=5, crawl_id="crawl-1")
+
+    assert result.outcome is None
+
+
+@pytest.mark.parametrize(
+    "changes",
+    [
+        {
+            "response_class": "PLATFORM_SCHEMA_CHANGED",
+            "error_code": "PLATFORM_SCHEMA_CHANGED",
+            "probe_reason": "schema_changed",
+        },
+        {
+            "login_state": "verification_required",
+        },
+        {
+            "fetch_source": "none",
+        },
+    ],
+    ids=("completed-schema", "completed-verification-login", "completed-no-source"),
+)
+def test_runner_rejects_semantically_inconsistent_outcome(tmp_path, changes):
+    outcome = {
+        "version": 1,
+        "login_state": "authenticated",
+        "fetch_state": "completed",
+        "fetch_source": "api",
+        "response_class": "success",
+        "error_code": None,
+        "probe_reason": "completed",
+    }
+    outcome.update(changes)
+    runner = MindSpiderProcessRunner(
+        RecordingSupervisor(),
+        inspector=StaticInspector(ProcessIdentity(321, "2026-08-12T10:00:00Z", "fp")),
+        popen_factory=OutcomeWritingPopenFactory(FakeProcess(return_code=0), outcome),
+        logs_root=tmp_path / "logs",
+        base_environment={},
+    )
+
+    result = runner.run(_command(tmp_path), timeout_sec=5, crawl_id="crawl-1")
+
+    assert result.outcome is None
+
+
+def test_nonzero_exit_never_returns_child_log_payload(tmp_path):
+    secret_log = (
+        "cookie=session-secret token=bearer-secret sign=signature-secret "
+        "https://example.test/path?verify_uuid=verification-secret "
+        'body={"user_content":"raw-secret"}'
+    )
+    runner = MindSpiderProcessRunner(
+        RecordingSupervisor(),
+        inspector=StaticInspector(ProcessIdentity(321, "2026-08-12T10:00:00Z", "fp")),
+        popen_factory=LogWritingPopenFactory(FakeProcess(return_code=4), secret_log),
+        logs_root=tmp_path / "logs",
+        base_environment={},
+    )
+
+    result = runner.run(_command(tmp_path), timeout_sec=5, crawl_id="crawl-1")
+
+    assert result.error == "MindSpider process failed"
+    for secret in (
+        "session-secret",
+        "bearer-secret",
+        "signature-secret",
+        "verification-secret",
+        "raw-secret",
+    ):
+        assert secret not in (result.error or "")

@@ -23,12 +23,79 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
+from InsightEngine.utils.query_contract import QueryContract, QueryContractAmbiguousError
+from mcp_server.crawl_contracts import parse_query_contract_payload
+from mcp_server.error_codes import (
+    INVALID_QUERY_CONTRACT,
+    QUERY_CONTRACT_AMBIGUOUS,
+    InvalidCrawlRequest,
+    StructuredCrawlError,
+)
+
 
 JOB_DIR_NAME = ".mcp_jobs"
 DEFAULT_ASYNC_TIMEOUT_SEC = 3600
 REPORT_SUFFIXES = {".md", ".html", ".json", ".txt"}
 JSON_REPLACE_RETRY_COUNT = 5
 JSON_REPLACE_RETRY_DELAY_SEC = 0.05
+
+
+def _query_contract_payload(contract: Optional[QueryContract]) -> Optional[Dict[str, Any]]:
+    """Return a JSON-safe payload for a validated contract."""
+    if contract is None:
+        return None
+    if not isinstance(contract, QueryContract):
+        raise InvalidCrawlRequest(INVALID_QUERY_CONTRACT, "query_contract must be a QueryContract")
+    payload = contract.to_payload()
+    json.dumps(payload, ensure_ascii=False)
+    return payload
+
+
+def _query_contract_from_payload(payload: Optional[Dict[str, Any]]) -> Optional[QueryContract]:
+    """Rebuild a contract at a process boundary and preserve stable errors."""
+    if payload is None:
+        return None
+    try:
+        return QueryContract.from_payload(payload)
+    except (TypeError, ValueError) as exc:
+        raise InvalidCrawlRequest(INVALID_QUERY_CONTRACT, str(exc)) from exc
+
+
+def _validate_engine_contract(
+    engine: str,
+    query: str,
+    query_contract_payload: Optional[Dict[str, Any]],
+) -> Optional[QueryContract]:
+    """Validate the optional contract before any worker/engine process starts."""
+    normalized_engine = (engine or "query").lower()
+    if query_contract_payload is not None and normalized_engine != "insight":
+        raise InvalidCrawlRequest(
+            INVALID_QUERY_CONTRACT,
+            "query_contract is only supported for the insight engine",
+        )
+    if query_contract_payload is not None:
+        try:
+            contract = parse_query_contract_payload(
+                query_contract_payload,
+                require_platforms=True,
+                original_query_fallback=query,
+            )
+        except InvalidCrawlRequest:
+            raise
+        except (TypeError, ValueError) as exc:
+            raise InvalidCrawlRequest(INVALID_QUERY_CONTRACT, str(exc)) from exc
+        if contract.original_query.strip() != str(query or "").strip():
+            raise InvalidCrawlRequest(
+                INVALID_QUERY_CONTRACT,
+                "query_contract.original_query must match query",
+            )
+        return contract
+    if normalized_engine != "insight":
+        return None
+    try:
+        return QueryContract.from_query(query)
+    except QueryContractAmbiguousError as exc:
+        raise StructuredCrawlError(QUERY_CONTRACT_AMBIGUOUS, str(exc)) from exc
 
 
 def _now_iso() -> str:
@@ -164,12 +231,29 @@ def _build_engine_script(
     save_report: bool,
     engine_name: str,
     emit_result_text: bool = False,
+    query_contract_payload: Optional[Dict[str, Any]] = None,
 ) -> str:
     success_print = (
         f"    print(json.dumps({{'ok': True, 'engine': {engine_name!r}, 'result': result, 'report_path': agent_report_path}}, ensure_ascii=False, default=str), flush=True)\n"
         if emit_result_text
         else f"    print(json.dumps({{'ok': True, 'engine': {engine_name!r}, 'save_report': {bool(save_report)}, 'report_path': agent_report_path}}, ensure_ascii=False, default=str), flush=True)\n"
     )
+    if engine_name == "insight":
+        contract_import = "from InsightEngine.utils.query_contract import QueryContract\n"
+        contract_setup = (
+            f"    query_contract = QueryContract.from_payload({query_contract_payload!r})\n"
+            if query_contract_payload is not None
+            else "    query_contract = None\n"
+        )
+        research_call = (
+            f"    result = agent.research({query!r}, query_contract=query_contract, "
+            f"save_report={bool(save_report)})\n"
+        )
+    else:
+        contract_import = ""
+        contract_setup = ""
+        research_call = f"    result = agent.research({query!r}, save_report={bool(save_report)})\n"
+
     script = (
         "import json\n"
         "import io\n"
@@ -179,6 +263,7 @@ def _build_engine_script(
         "    sys.stdout = io.TextIOWrapper(sys.stdout.buffer, encoding='utf-8', errors='replace', newline='\\n')\n"
         "if hasattr(sys.stderr, 'buffer'):\n"
         "    sys.stderr = io.TextIOWrapper(sys.stderr.buffer, encoding='utf-8', errors='replace', newline='\\n')\n"
+        f"{contract_import}"
         f"from {module_name} import DeepSearchAgent\n"
         "import retry_helper\n"
         "retry_helper.LLM_RETRY_CONFIG.max_retries = 0\n"
@@ -193,7 +278,8 @@ def _build_engine_script(
         "            traceback.print_exc(file=sys.stderr)\n"
         "try:\n"
         "    agent = DeepSearchAgent()\n"
-        f"    result = agent.research({query!r}, save_report={bool(save_report)})\n"
+        f"{contract_setup}"
+        f"{research_call}"
         "    agent_report_path = getattr(agent, 'last_report_path', None)\n"
         "    _safe_close(agent)\n"
     )
@@ -233,6 +319,7 @@ def execute_engine_sync(
     before_report_paths: Optional[List[str]] = None,
     on_tick: Optional[Any] = None,
     poll_interval_sec: float = 2.0,
+    query_contract_payload: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
     engine = (engine or "query").lower()
     module_map = {
@@ -243,7 +330,16 @@ def execute_engine_sync(
     if engine not in module_map:
         raise ValueError("engine must be one of: query, media, insight")
 
-    script = _build_engine_script(module_map[engine], query, save_report, engine, emit_result_text=emit_result_text)
+    contract = _validate_engine_contract(engine, query, query_contract_payload)
+    normalized_contract_payload = _query_contract_payload(contract) if engine == "insight" else None
+    script = _build_engine_script(
+        module_map[engine],
+        query,
+        save_report,
+        engine,
+        emit_result_text=emit_result_text,
+        query_contract_payload=normalized_contract_payload,
+    )
     child_env = os.environ.copy()
     child_env.setdefault("PYTHONIOENCODING", "utf-8")
     child_env.setdefault("PYTHONUTF8", "1")
@@ -408,8 +504,15 @@ def start_engine_job(
     query: str,
     save_report: bool = True,
     timeout_sec: int = DEFAULT_ASYNC_TIMEOUT_SEC,
+    query_contract_payload: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
     project_root = project_root.resolve()
+    contract = _validate_engine_contract(engine, query, query_contract_payload)
+    normalized_contract_payload = _query_contract_payload(contract) if contract is not None else None
+    normalized_engine = (engine or "query").lower()
+    contract_source = None
+    if normalized_engine == "insight":
+        contract_source = "explicit" if query_contract_payload is not None else "legacy_text"
     job_id = f"{datetime.utcnow().strftime('%Y%m%d_%H%M%S')}_{uuid.uuid4().hex[:8]}"
     job_path = _job_file(project_root, job_id)
     log_dir = _job_dir(project_root)
@@ -426,8 +529,10 @@ def start_engine_job(
         "phase": "queued",
         "status_detail": "queued",
         "progress": 0,
-        "engine": engine,
+        "engine": normalized_engine,
         "query": query,
+        "query_contract": normalized_contract_payload,
+        "contract_source": contract_source,
         "save_report": bool(save_report),
         "timeout_sec": int(timeout_sec),
         "project_root": str(project_root),
@@ -488,7 +593,7 @@ def run_job_from_file(job_file: str) -> None:
     job_path = Path(job_file)
     payload = _read_json(job_path)
     project_root = Path(payload["project_root"]).resolve()
-    report_dirs = payload["report_dirs"]
+    report_dirs = list(payload.get("report_dirs") or [])
 
     payload["status"] = "running"
     payload["started_at"] = _now_iso()
@@ -500,6 +605,18 @@ def run_job_from_file(job_file: str) -> None:
     _write_json(job_path, payload)
 
     try:
+        engine = payload.get("engine", "query")
+        query = payload.get("query", "")
+        raw_contract_payload = payload.get("query_contract")
+        contract = _validate_engine_contract(engine, query, raw_contract_payload)
+        if (engine or "query").lower() == "insight":
+            payload["query_contract"] = _query_contract_payload(contract)
+            payload.setdefault(
+                "contract_source",
+                "explicit" if raw_contract_payload is not None else "legacy_text",
+            )
+            _write_json(job_path, payload)
+
         def on_tick(patch: Dict[str, Any]) -> None:
             if _merge_job_payload(payload, patch):
                 _write_json(job_path, payload)
@@ -508,13 +625,14 @@ def run_job_from_file(job_file: str) -> None:
             project_root=project_root,
             engine_command=list(payload["engine_command"]),
             report_dirs=report_dirs,
-            engine=payload["engine"],
-            query=payload["query"],
-            save_report=bool(payload["save_report"]),
-            timeout_sec=int(payload["timeout_sec"]),
+            engine=engine,
+            query=query,
+            save_report=bool(payload.get("save_report", True)),
+            timeout_sec=int(payload.get("timeout_sec", DEFAULT_ASYNC_TIMEOUT_SEC)),
             emit_result_text=False,
             before_report_paths=payload.get("before_report_paths", []),
             on_tick=on_tick,
+            query_contract_payload=payload.get("query_contract"),
         )
         report_path = result.get("reported_report_path") or _resolve_report_path(
             project_root,
@@ -557,6 +675,7 @@ def run_job_from_file(job_file: str) -> None:
         payload["phase"] = "failed"
         payload["status_detail"] = "failed"
         payload["error"] = {
+            "code": getattr(exc, "code", None),
             "type": type(exc).__name__,
             "message": str(exc),
             "traceback": traceback.format_exc(),
@@ -628,6 +747,8 @@ def get_job_status(
         "progress": payload.get("progress"),
         "engine": payload.get("engine"),
         "query": payload.get("query"),
+        "query_contract": payload.get("query_contract"),
+        "contract_source": payload.get("contract_source"),
         "save_report": payload.get("save_report"),
         "timeout_sec": payload.get("timeout_sec"),
         "worker_pid": payload.get("worker_pid"),

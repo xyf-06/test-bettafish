@@ -261,6 +261,9 @@ def validate_json_schema(data: Dict[str, Any], required_fields: List[str]) -> bo
     return all(field in data for field in required_fields)
 
 
+DEFAULT_PROMPT_RESULT_MAX_CHARS = 2000
+
+
 def truncate_content(content: str, max_length: int = 20000) -> str:
     """
     截断内容到指定长度
@@ -272,17 +275,24 @@ def truncate_content(content: str, max_length: int = 20000) -> str:
     Returns:
         截断后的内容
     """
-    if len(content) <= max_length:
+    effective_max_length = min(max_length, DEFAULT_PROMPT_RESULT_MAX_CHARS)
+
+    if len(content) <= effective_max_length:
         return content
+    if effective_max_length <= 0:
+        return ""
+
+    marker = f"\n[截断：原始长度 {len(content)} 字符，仅保留前 {effective_max_length} 字符用于提示词]"
+    keep_length = max(0, effective_max_length - len(marker))
     
     # 尝试在单词边界截断
-    truncated = content[:max_length]
+    truncated = content[:keep_length]
     last_space = truncated.rfind(' ')
     
-    if last_space > max_length * 0.8:  # 如果最后一个空格位置合理
-        return truncated[:last_space] + "..."
-    else:
-        return truncated + "..."
+    if last_space > keep_length * 0.8:  # 如果最后一个空格位置合理
+        truncated = truncated[:last_space]
+
+    return truncated.rstrip() + marker
 
 
 def format_search_results_for_prompt(search_results: List[Dict[str, Any]], 

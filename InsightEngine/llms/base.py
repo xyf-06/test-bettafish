@@ -3,6 +3,7 @@ Unified OpenAI-compatible LLM client for the Insight Engine, with retry support.
 """
 
 import os
+import re
 import sys
 import time
 from datetime import datetime
@@ -61,6 +62,10 @@ class LLMClient:
         self.connection_retry_attempts = int(os.getenv("INSIGHT_ENGINE_CONNECTION_RETRIES", "2"))
         self.connection_retry_initial_delay = float(os.getenv("INSIGHT_ENGINE_CONNECTION_RETRY_INITIAL_DELAY", "1.0"))
         self.connection_retry_max_delay = float(os.getenv("INSIGHT_ENGINE_CONNECTION_RETRY_MAX_DELAY", "4.0"))
+        self.max_context_tokens = int(os.getenv("INSIGHT_ENGINE_MAX_CONTEXT_TOKENS", "32768"))
+        self.max_input_tokens = int(os.getenv("INSIGHT_ENGINE_MAX_INPUT_TOKENS", "24000"))
+        self.max_generation_tokens = int(os.getenv("INSIGHT_ENGINE_MAX_GENERATION_TOKENS", "2048"))
+        self.context_safety_tokens = int(os.getenv("INSIGHT_ENGINE_CONTEXT_SAFETY_TOKENS", "512"))
 
         client_kwargs: Dict[str, Any] = {
             "api_key": api_key,
@@ -119,21 +124,78 @@ class LLMClient:
         if last_exception is not None:
             raise last_exception
 
-    @with_retry(LLM_RETRY_CONFIG)
-    def invoke(self, system_prompt: str, user_prompt: str, **kwargs) -> str:
+    def _estimate_tokens(self, text: str) -> int:
+        if not text:
+            return 0
+        cjk_chars = len(re.findall(r"[\u4e00-\u9fff]", text))
+        other_chars = len(text) - cjk_chars
+        return max(1, cjk_chars + other_chars)
+
+    def _truncate_to_token_budget(self, text: str, max_tokens: int) -> str:
+        if max_tokens <= 0:
+            return ""
+        current_tokens = self._estimate_tokens(text)
+        if current_tokens <= max_tokens:
+            return text
+
+        marker = f"\n[内容已因上下文长度限制截断，原始估算 token={current_tokens}]"
+        marker_tokens = self._estimate_tokens(marker)
+        content_budget = max(1, max_tokens - marker_tokens)
+
+        low = 0
+        high = len(text)
+        while low < high:
+            mid = (low + high + 1) // 2
+            if self._estimate_tokens(text[:mid]) <= content_budget:
+                low = mid
+            else:
+                high = mid - 1
+
+        return text[:low].rstrip() + marker
+
+    def _prepare_messages_with_context_guard(self, system_prompt: str, user_prompt: str) -> tuple:
         current_time = datetime.now().strftime("%Y-%m-%d %H:%M")
         time_prefix = f"今天的实际时间是{current_time}"
         if user_prompt:
             user_prompt = f"{time_prefix}\n{user_prompt}"
         else:
             user_prompt = time_prefix
+
+        target_input_tokens = min(
+            self.max_input_tokens,
+            max(1, self.max_context_tokens - self.max_generation_tokens - self.context_safety_tokens),
+        )
+        system_tokens = self._estimate_tokens(system_prompt)
+        user_budget = max(1, target_input_tokens - system_tokens)
+        guarded_user_prompt = self._truncate_to_token_budget(user_prompt, user_budget)
+
+        total_input_tokens = system_tokens + self._estimate_tokens(guarded_user_prompt)
+        available_output_tokens = self.max_context_tokens - total_input_tokens - self.context_safety_tokens
+        if available_output_tokens < 100:
+            user_budget = max(1, self.max_context_tokens - system_tokens - self.context_safety_tokens - 100)
+            guarded_user_prompt = self._truncate_to_token_budget(user_prompt, user_budget)
+            total_input_tokens = system_tokens + self._estimate_tokens(guarded_user_prompt)
+            available_output_tokens = self.max_context_tokens - total_input_tokens - self.context_safety_tokens
+
+        max_tokens = max(1, min(self.max_generation_tokens, available_output_tokens))
         messages = [
             {"role": "system", "content": system_prompt},
-            {"role": "user", "content": user_prompt},
+            {"role": "user", "content": guarded_user_prompt},
         ]
+        if guarded_user_prompt != user_prompt:
+            logger.warning(
+                "InsightEngine LLM prompt was truncated before request: "
+                f"estimated_input_tokens={total_input_tokens}, max_tokens={max_tokens}"
+            )
+        return messages, max_tokens
+
+    @with_retry(LLM_RETRY_CONFIG)
+    def invoke(self, system_prompt: str, user_prompt: str, **kwargs) -> str:
+        messages, max_tokens = self._prepare_messages_with_context_guard(system_prompt, user_prompt)
 
         allowed_keys = {"temperature", "top_p", "presence_penalty", "frequency_penalty", "stream"}
         extra_params = {key: value for key, value in kwargs.items() if key in allowed_keys and value is not None}
+        extra_params["max_tokens"] = max_tokens
 
         timeout = kwargs.pop("timeout", self.timeout)
 
@@ -159,21 +221,13 @@ class LLMClient:
         Yields:
             响应文本块（str）
         """
-        current_time = datetime.now().strftime("%Y-%m-%d %H:%M")
-        time_prefix = f"今天的实际时间是{current_time}"
-        if user_prompt:
-            user_prompt = f"{time_prefix}\n{user_prompt}"
-        else:
-            user_prompt = time_prefix
-        messages = [
-            {"role": "system", "content": system_prompt},
-            {"role": "user", "content": user_prompt},
-        ]
+        messages, max_tokens = self._prepare_messages_with_context_guard(system_prompt, user_prompt)
 
         allowed_keys = {"temperature", "top_p", "presence_penalty", "frequency_penalty"}
         extra_params = {key: value for key, value in kwargs.items() if key in allowed_keys and value is not None}
         # 强制使用流式
         extra_params["stream"] = True
+        extra_params["max_tokens"] = max_tokens
 
         timeout = kwargs.pop("timeout", self.timeout)
 

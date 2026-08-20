@@ -26,12 +26,25 @@ from typing import Any, Dict, Iterable, List, Optional
 from urllib.parse import urlparse
 
 try:
-    from bettafish_async_jobs import DEFAULT_ASYNC_TIMEOUT_SEC, get_job_status, start_engine_job
+    from bettafish_async_jobs import (
+        DEFAULT_ASYNC_TIMEOUT_SEC,
+        _query_contract_payload,
+        _validate_engine_contract,
+        get_job_status,
+        start_engine_job,
+    )
 except ImportError:
-    from mcp_server.bettafish_async_jobs import DEFAULT_ASYNC_TIMEOUT_SEC, get_job_status, start_engine_job
+    from mcp_server.bettafish_async_jobs import (
+        DEFAULT_ASYNC_TIMEOUT_SEC,
+        _query_contract_payload,
+        _validate_engine_contract,
+        get_job_status,
+        start_engine_job,
+    )
 
 from mcp_server.tool_registry import lazy_structured_crawl_tools
 from mcp_server.error_codes import StructuredCrawlError
+from mcp_server.crawl_contracts import engine_tool_schema
 
 
 DEFAULT_PROTOCOL_VERSION = "2025-03-26"
@@ -87,7 +100,18 @@ NEGATIVE_WORDS = {
 }
 
 
-PROJECT_ROOT = Path(os.environ.get("BETTAFISH_PROJECT_ROOT", os.getcwd())).expanduser().resolve()
+def _wrap_stdio() -> None:
+    if hasattr(sys.stdin, "buffer"):
+        sys.stdin = io.TextIOWrapper(sys.stdin.buffer, encoding="utf-8", errors="replace")
+    if hasattr(sys.stdout, "buffer"):
+        sys.stdout = io.TextIOWrapper(sys.stdout.buffer, encoding="utf-8", errors="replace", newline="\n")
+
+
+def _default_project_root() -> Path:
+    return Path(__file__).resolve().parents[1]
+
+
+PROJECT_ROOT = Path(os.environ.get("BETTAFISH_PROJECT_ROOT") or _default_project_root()).expanduser().resolve()
 DEBUG = os.environ.get("BETTAFISH_MCP_DEBUG", "").lower() in {"1", "true", "yes", "on"}
 
 
@@ -436,7 +460,13 @@ def analyze_sentiment(texts: Any) -> List[Dict[str, Any]]:
     return results
 
 
-def run_engine_sync(engine: str, query: str, save_report: bool = True, timeout_sec: int = 900) -> Dict[str, Any]:
+def run_engine_sync(
+    engine: str,
+    query: str,
+    save_report: bool = True,
+    timeout_sec: int = 900,
+    query_contract: Optional[Dict[str, Any]] = None,
+) -> Dict[str, Any]:
     engine = (engine or "query").lower()
     module_map = {
         "query": "QueryEngine.agent",
@@ -446,18 +476,38 @@ def run_engine_sync(engine: str, query: str, save_report: bool = True, timeout_s
     if engine not in module_map:
         raise ValueError("engine must be one of: query, media, insight")
 
+    contract = _validate_engine_contract(engine, query, query_contract)
+    contract_payload = _query_contract_payload(contract) if engine == "insight" else None
+    contract_import = (
+        "from InsightEngine.utils.query_contract import QueryContract\n"
+        if engine == "insight"
+        else ""
+    )
+    contract_setup = (
+        f"    query_contract = QueryContract.from_payload({contract_payload!r})\n"
+        if engine == "insight"
+        else ""
+    )
+    research_call = (
+        f"    result = agent.research({query!r}, query_contract=query_contract, save_report={bool(save_report)})\n"
+        if engine == "insight"
+        else f"    result = agent.research({query!r}, save_report={bool(save_report)})\n"
+    )
+
     script = (
         "import json\n"
         "import sys\n"
         "import traceback\n"
         "from {module} import DeepSearchAgent\n"
+        "{contract_import}"
         "import retry_helper\n"
         "retry_helper.LLM_RETRY_CONFIG.max_retries = 0\n"
         "retry_helper.LLM_RETRY_CONFIG.initial_delay = 0.0\n"
         "retry_helper.LLM_RETRY_CONFIG.max_delay = 0.0\n"
         "try:\n"
         "    agent = DeepSearchAgent()\n"
-        "    result = agent.research({query!r}, save_report={save_report})\n"
+        "{contract_setup}"
+        "{research_call}"
         "    print(json.dumps({{'ok': True, 'engine': {engine!r}, 'result': result}}, ensure_ascii=False, default=str))\n"
         "except Exception as exc:\n"
         "    payload = {{\n"
@@ -475,7 +525,15 @@ def run_engine_sync(engine: str, query: str, save_report: bool = True, timeout_s
         "    }}\n"
         "    print(json.dumps(payload, ensure_ascii=False, default=str), file=sys.stderr)\n"
         "    sys.exit(1)\n"
-    ).format(module=module_map[engine], query=query, save_report=bool(save_report), engine=engine)
+    ).format(
+        module=module_map[engine],
+        query=query,
+        save_report=bool(save_report),
+        engine=engine,
+        contract_import=contract_import,
+        contract_setup=contract_setup,
+        research_call=research_call,
+    )
 
     engine_command = _resolve_engine_command()
     proc = subprocess.Popen(
@@ -532,7 +590,13 @@ def run_engine_sync(engine: str, query: str, save_report: bool = True, timeout_s
     return result
 
 
-def start_engine(engine: str, query: str, save_report: bool = True, timeout_sec: int = DEFAULT_ASYNC_TIMEOUT_SEC) -> Dict[str, Any]:
+def start_engine(
+    engine: str,
+    query: str,
+    save_report: bool = True,
+    timeout_sec: int = DEFAULT_ASYNC_TIMEOUT_SEC,
+    query_contract: Optional[Dict[str, Any]] = None,
+) -> Dict[str, Any]:
     return start_engine_job(
         project_root=PROJECT_ROOT,
         report_dirs=REPORT_DIRS,
@@ -541,10 +605,17 @@ def start_engine(engine: str, query: str, save_report: bool = True, timeout_sec:
         query=query,
         save_report=save_report,
         timeout_sec=timeout_sec,
+        query_contract_payload=query_contract,
     )
 
 
-def run_engine(engine: str, query: str, save_report: bool = True, timeout_sec: int = DEFAULT_ASYNC_TIMEOUT_SEC) -> Dict[str, Any]:
+def run_engine(
+    engine: str,
+    query: str,
+    save_report: bool = True,
+    timeout_sec: int = DEFAULT_ASYNC_TIMEOUT_SEC,
+    query_contract: Optional[Dict[str, Any]] = None,
+) -> Dict[str, Any]:
     """
     Backward-compatible async engine entrypoint.
 
@@ -557,6 +628,7 @@ def run_engine(engine: str, query: str, save_report: bool = True, timeout_sec: i
         query=query,
         save_report=save_report,
         timeout_sec=timeout_sec,
+        query_contract=query_contract,
     )
 
 
@@ -639,42 +711,24 @@ TOOLS = {
     },
     "run_engine": {
         "description": "Start one BettaFish analysis engine asynchronously and return a job_id immediately. Use get_job_status and read_report to retrieve results.",
-        "inputSchema": {
-            "type": "object",
-            "properties": {
-                "engine": {"type": "string", "enum": ["query", "media", "insight"], "default": "query"},
-                "query": {"type": "string"},
-                "save_report": {"type": "boolean", "default": True},
-                "timeout_sec": {"type": "integer", "default": DEFAULT_ASYNC_TIMEOUT_SEC},
-            },
-            "required": ["query"],
-            "additionalProperties": False,
-        },
+        "inputSchema": engine_tool_schema(DEFAULT_ASYNC_TIMEOUT_SEC),
         "handler": lambda args: run_engine(
             args.get("engine", "query"),
             args["query"],
             args.get("save_report", True),
             args.get("timeout_sec", DEFAULT_ASYNC_TIMEOUT_SEC),
+            args.get("query_contract"),
         ),
     },
     "start_engine": {
         "description": "Alias of run_engine. Start one BettaFish analysis engine asynchronously and return a job_id immediately.",
-        "inputSchema": {
-            "type": "object",
-            "properties": {
-                "engine": {"type": "string", "enum": ["query", "media", "insight"], "default": "query"},
-                "query": {"type": "string"},
-                "save_report": {"type": "boolean", "default": True},
-                "timeout_sec": {"type": "integer", "default": DEFAULT_ASYNC_TIMEOUT_SEC},
-            },
-            "required": ["query"],
-            "additionalProperties": False,
-        },
+        "inputSchema": engine_tool_schema(DEFAULT_ASYNC_TIMEOUT_SEC),
         "handler": lambda args: start_engine(
             args.get("engine", "query"),
             args["query"],
             args.get("save_report", True),
             args.get("timeout_sec", DEFAULT_ASYNC_TIMEOUT_SEC),
+            args.get("query_contract"),
         ),
     },
     "get_job_status": {
@@ -994,6 +1048,7 @@ def parse_args(argv: Optional[List[str]] = None) -> argparse.Namespace:
 
 
 def main(argv: Optional[List[str]] = None) -> None:
+    _wrap_stdio()
     args = parse_args(argv)
     configure_project_root(args.project_root)
     os.chdir(str(PROJECT_ROOT))

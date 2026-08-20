@@ -35,9 +35,35 @@ GENERIC_QUERY_MARKERS = (
 )
 
 
+def _extract_short_topic_anchors(original_query: str) -> list[str]:
+    text = original_query or ""
+    anchors: list[str] = []
+
+    def add_anchor(value: str):
+        cleaned = re.sub(r"\s+", "", (value or "").strip(" “”\"'：:，,。；;、/\\()（）[]【】"))
+        if 2 <= len(cleaned) <= 20 and cleaned not in anchors:
+            anchors.append(cleaned)
+
+    for quoted in re.findall(r"[“\"]([^”\"]{2,60})[”\"]", text):
+        short = re.split(r"(?:最近|关于|的|和|与|及|内容|情况|话题|舆情|影响)", quoted, maxsplit=1)[0]
+        add_anchor(short or quoted)
+
+    boundary_match = re.search(r"主题边界[：:][\s\S]{0,40}?只分析([\s\S]{2,120}?)(?:等|语境|。|\n)", text)
+    if boundary_match:
+        for part in re.split(r"[、,，/\s]+", boundary_match.group(1)):
+            add_anchor(part)
+
+    compact_text = re.sub(r"\s+", "", text)
+    if len(compact_text) <= 30:
+        add_anchor(compact_text)
+
+    return anchors
+
+
 def _build_anchor_query(original_query: str, title: str = "") -> str:
     parts = []
-    for value in (original_query, title):
+    anchors = _extract_short_topic_anchors(original_query)
+    for value in ((*anchors, title) if anchors else (original_query, title)):
         if isinstance(value, str):
             stripped = value.strip()
             if stripped and stripped not in parts:
@@ -62,6 +88,10 @@ def _contains_original_anchor(candidate_query: str, original_query: str) -> bool
 
     if "苹果手机" in original_query or "iphone" in original_lower:
         return "iphone" in candidate_lower or "苹果手机" in candidate_text
+
+    short_anchors = _extract_short_topic_anchors(original_query)
+    if short_anchors:
+        return any(anchor.lower() in candidate_lower for anchor in short_anchors)
 
     anchors = [
         token

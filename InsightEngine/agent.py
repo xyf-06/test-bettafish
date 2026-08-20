@@ -6,6 +6,7 @@ Deep Search Agent主类
 import json
 import os
 import re
+from dataclasses import replace
 from datetime import datetime
 from typing import Optional, Dict, Any, List, Union
 from loguru import logger
@@ -24,6 +25,7 @@ from .tools import MediaCrawlerDB, DBResponse, keyword_optimizer, multilingual_s
 from .utils.config import settings, Settings
 from .utils import format_search_results_for_prompt
 from .utils.evidence_guard import EvidenceGuardError
+from .utils.mindspider_prefetch import RealtimePrefetchError, build_config_from_settings, run_mindspider_prefetch
 from .utils.query_contract import QueryContract
 from .utils.query_planner import build_anchored_query_plan
 from .utils.topic_filter import filter_topic_relevant_results
@@ -142,6 +144,7 @@ class DeepSearchAgent:
         except ValueError:
             return False
 
+
     def _query_contract(self) -> QueryContract:
         contract = getattr(self, "query_contract", None)
         query = getattr(getattr(self, "state", None), "query", "")
@@ -207,6 +210,12 @@ class DeepSearchAgent:
             )
         return response
 
+    def _automatic_sentiment_enabled(self, kwargs: Dict[str, Any]) -> bool:
+        """Return whether search tools should run automatic sentiment analysis."""
+        if "enable_sentiment" in kwargs:
+            return bool(kwargs["enable_sentiment"])
+        return bool(getattr(self.config, "ENABLE_SENTIMENT_ANALYSIS", True))
+
     def execute_search_tool(self, tool_name: str, query: str, **kwargs) -> DBResponse:
         """
         执行指定的数据库查询工具（集成关键词优化中间件和情感分析）
@@ -232,6 +241,52 @@ class DeepSearchAgent:
         topic_aliases = tuple(kwargs.get("topic_aliases") or contract.topic_aliases or ())
         facets = tuple(kwargs.get("facets") or contract.facets or ())
         topic_contract = self._topic_contract_for_filter(topic_anchor, topic_aliases, facets)
+
+        if tool_name == "search_topic_realtime":
+            limit_per_table = self.config.DEFAULT_SEARCH_TOPIC_GLOBALLY_LIMIT_PER_TABLE
+            realtime_kwargs = {
+                key: kwargs.get(key)
+                for key in (
+                    "crawl_started_at",
+                    "crawl_finished_at",
+                    "crawl_keywords",
+                    "platforms",
+                    "publication_start_date",
+                    "publication_end_date",
+                    "platform_windows",
+                )
+            }
+            required_realtime_keys = (
+                "crawl_started_at",
+                "crawl_finished_at",
+                "crawl_keywords",
+                "platforms",
+            )
+            if any(
+                realtime_kwargs[key] in (None, "", [])
+                for key in required_realtime_keys
+            ):
+                return DBResponse(
+                    "search_topic_realtime",
+                    {**kwargs, "topic_anchor": topic_anchor},
+                    error_message="search_topic_realtime requires complete crawl metadata",
+                )
+            realtime_kwargs = {
+                key: value
+                for key, value in realtime_kwargs.items()
+                if value is not None
+            }
+            response = self.search_agency.search_topic_realtime(
+                topic=topic_anchor,
+                limit_per_table=limit_per_table,
+                **realtime_kwargs,
+            )
+            response = self._filter_search_response_by_topic(response, topic_contract, query)
+            if self._automatic_sentiment_enabled(kwargs) and response.results:
+                sentiment_analysis = self._perform_sentiment_analysis(response.results)
+                if sentiment_analysis:
+                    response.parameters["sentiment_analysis"] = sentiment_analysis
+            return response
         
         # 对于热点内容搜索，不需要关键词优化（因为不需要query参数）
         if tool_name == "search_hot_content":
@@ -241,7 +296,7 @@ class DeepSearchAgent:
             response = self._filter_search_response_by_topic(response, topic_contract, query)
             
             # 检查是否需要进行情感分析
-            enable_sentiment = kwargs.get("enable_sentiment", True)
+            enable_sentiment = self._automatic_sentiment_enabled(kwargs)
             if enable_sentiment and response.results and len(response.results) > 0:
                 logger.info(f"  🎭 开始对热点内容进行情感分析...")
                 sentiment_analysis = self._perform_sentiment_analysis(response.results)
@@ -337,6 +392,36 @@ class DeepSearchAgent:
             except Exception as e:
                 logger.error(f"      查询'{keyword}'时出错: {str(e)}")
                 continue
+
+        realtime_global_fallback_used = False
+        if (
+            tool_name == "search_topic_by_date"
+            and kwargs.get("realtime_fallback_global")
+            and not all_results
+        ):
+            logger.warning("  实时日期窗口未找到证据，使用同一批锚定关键词进行全局兜底检索")
+            global_limit = getattr(
+                self.config,
+                "DEFAULT_SEARCH_TOPIC_GLOBALLY_LIMIT_PER_TABLE",
+                self.config.DEFAULT_SEARCH_TOPIC_BY_DATE_LIMIT_PER_TABLE,
+            )
+            for keyword in planned_keywords:
+                logger.info(f"    兜底查询关键词: '{keyword}'")
+                try:
+                    response = self.search_agency.search_topic_globally(
+                        topic=keyword,
+                        limit_per_table=global_limit,
+                    )
+                    if response.results:
+                        logger.info(f"     兜底找到 {len(response.results)} 条结果")
+                        all_results.extend(response.results)
+                        total_count += len(response.results)
+                    else:
+                        logger.info("     兜底未找到结果")
+                except Exception as e:
+                    logger.error(f"      兜底查询'{keyword}'时出错: {str(e)}")
+                    continue
+            realtime_global_fallback_used = bool(all_results)
         
         # 去重和整合结果
         unique_results = self._deduplicate_results(all_results)
@@ -359,6 +444,7 @@ class DeepSearchAgent:
                 "topic_aliases": list(topic_aliases),
                 "facets": list(facets),
                 "topic_filtered_count": filtered_count,
+                "realtime_global_fallback_used": realtime_global_fallback_used,
                 **kwargs
             },
             results=unique_results,
@@ -366,7 +452,7 @@ class DeepSearchAgent:
         )
         
         # 检查是否需要进行情感分析
-        enable_sentiment = kwargs.get("enable_sentiment", True)
+        enable_sentiment = self._automatic_sentiment_enabled(kwargs)
         if enable_sentiment and unique_results and len(unique_results) > 0:
             logger.info(f"  🎭 开始对搜索结果进行情感分析...")
             sentiment_analysis = self._perform_sentiment_analysis(unique_results)
@@ -499,7 +585,31 @@ class DeepSearchAgent:
                 "results": []
             }
     
-    def research(self, query: str, save_report: bool = True) -> str:
+    def _initialize_research_contract(
+        self,
+        query: str,
+        query_contract: Optional[QueryContract] = None,
+    ) -> QueryContract:
+        """Set the immutable contract once at the start of a research run."""
+        if query_contract is not None and not isinstance(query_contract, QueryContract):
+            raise ValueError("query_contract must be a QueryContract")
+        if (
+            query_contract is not None
+            and str(query or "").strip() != query_contract.original_query.strip()
+        ):
+            raise ValueError("query must match query_contract.original_query")
+        contract = query_contract or QueryContract.from_query(query)
+        self.query_contract = contract
+        self.state = State(query=contract.original_query)
+        return contract
+
+    def research(
+        self,
+        query: str,
+        save_report: bool = True,
+        *,
+        query_contract: Optional[QueryContract] = None,
+    ) -> str:
         """
         执行深度研究
         
@@ -516,14 +626,24 @@ class DeepSearchAgent:
         self._emit_progress(2, "starting_research")
         
         try:
-            self.query_contract = QueryContract.from_query(query)
+            self._initialize_research_contract(query, query_contract)
+
+            if getattr(self.config, "ENABLE_REALTIME_MINDS", False):
+                self._emit_progress(3, "mindspider_realtime_prefetch", phase="prefetching")
+                # Crawlers receive only the deterministic topic anchor, never the
+                # full report instruction that may contain process prose.
+                self.state.realtime_prefetch = self._run_realtime_prefetch(self.query_contract)
+                logger.info(f"MindSpider实时采集元数据: {self.state.realtime_prefetch}")
+                self._realtime_query_context()
+
             # Step 1: 生成报告结构
             self._emit_progress(5, "generating_report_structure")
-            self._generate_report_structure(query)
+            self._generate_report_structure(self.query_contract.original_query)
             self._emit_progress(15, f"report_structure_ready_{len(self.state.paragraphs)}_paragraphs")
             
             # Step 2: 处理每个段落
             self._process_paragraphs()
+            self._abort_realtime_report_without_evidence()
             
             # Step 3: 生成最终报告
             self._emit_progress(90, "generating_final_report", phase="finalizing")
@@ -541,6 +661,277 @@ class DeepSearchAgent:
         except Exception as e:
             logger.exception(f"研究过程中发生错误: {str(e)}")
             raise e
+
+    def research_from_crawl_evidence(
+        self,
+        *,
+        contract: QueryContract,
+        job_id: str,
+        crawl_id: str,
+        contract_id: str,
+        evidence_records: List[Dict[str, Any]],
+        save_report: bool = True,
+    ) -> str:
+        """Build a report only from accepted evidence owned by one crawl contract."""
+        from mcp_server.error_codes import (
+            CONTRACT_MISMATCH,
+            EVIDENCE_LINK_FAILED,
+            NO_RELEVANT_EVIDENCE,
+            StructuredCrawlError,
+        )
+
+        if (
+            not str(job_id).strip()
+            or not str(crawl_id).strip()
+            or not isinstance(contract, QueryContract)
+            or contract.contract_id != str(contract_id)
+        ):
+            raise StructuredCrawlError(CONTRACT_MISMATCH, "QueryContract identity mismatch")
+        records = list(evidence_records or [])
+        if not records:
+            raise StructuredCrawlError(
+                NO_RELEVANT_EVIDENCE,
+                f"No accepted evidence belongs to {crawl_id}",
+            )
+
+        evidence_ids = []
+        search_history = []
+        summary_lines = []
+        for index, record in enumerate(records, 1):
+            if (
+                str(record.get("crawl_id") or "") != str(crawl_id)
+                or str(record.get("contract_id") or "") != contract.contract_id
+                or str(record.get("platform") or "") not in set(contract.platforms)
+            ):
+                raise StructuredCrawlError(
+                    CONTRACT_MISMATCH,
+                    f"Evidence ownership mismatch for {crawl_id}",
+                )
+            if not record.get("accepted"):
+                raise StructuredCrawlError(
+                    EVIDENCE_LINK_FAILED,
+                    f"Rejected evidence cannot enter Insight for {crawl_id}",
+                )
+            evidence_id = str(record.get("evidence_id") or "").strip()
+            source_id = str(record.get("source_id") or "").strip()
+            source_url = str(record.get("source_url") or "").strip()
+            if not evidence_id or not source_id or not source_url or evidence_id in evidence_ids:
+                raise StructuredCrawlError(
+                    EVIDENCE_LINK_FAILED,
+                    f"Evidence ID/source ID/source URL is invalid for {crawl_id}",
+                )
+            title = str(record.get("title") or source_id).strip()
+            content = " ".join(str(record.get("content") or title).split())
+            search_history.append(
+                {
+                    "query": str(record.get("source_keyword") or contract.topic),
+                    "url": source_url,
+                    "title": title,
+                    "content": content,
+                    "source_keyword": str(record.get("source_keyword") or contract.topic),
+                    "platform": str(record.get("platform") or ""),
+                    "source_table": str(record.get("source_table") or ""),
+                    "content_type": str(record.get("content_type") or "content"),
+                    "score": record.get("relevance_score"),
+                }
+            )
+            evidence_ids.append(evidence_id)
+            summary_lines.append(f"{content}[S{index}]")
+
+        self.query_contract = contract
+        self.state = State(
+            query=contract.original_query,
+            report_title=f"{contract.topic}结构化实时舆情证据报告",
+            job_id=str(job_id),
+            crawl_id=str(crawl_id),
+            contract_id=contract.contract_id,
+            evidence_ids=evidence_ids,
+        )
+        paragraph_index = self.state.add_paragraph("本次抓取证据", contract.topic)
+        paragraph = self.state.paragraphs[paragraph_index]
+        paragraph.research.add_search_results(contract.topic, search_history)
+        paragraph.research.latest_summary = "\n".join(summary_lines)
+        paragraph.research.mark_completed()
+        final_report = self._generate_final_report()
+        if save_report:
+            self._save_report(final_report)
+        return final_report
+
+    def _run_realtime_prefetch(self, contract: QueryContract) -> Dict[str, Any]:
+        if not isinstance(contract, QueryContract):
+            raise ValueError("realtime prefetch requires a QueryContract")
+        prefetch_config = build_config_from_settings(
+            self.config,
+            platforms_override=contract.platforms,
+        )
+        if prefetch_config is None:
+            return {
+                "enabled": True,
+                "query": contract.topic,
+                "success": False,
+                "error": "REALTIME_MINDS_SPIDER_PLATFORMS is empty",
+            }
+        if contract.platforms:
+            prefetch_config = replace(
+                prefetch_config,
+                platforms=list(contract.platforms),
+            )
+        return run_mindspider_prefetch(
+            contract.topic,
+            prefetch_config,
+            facets=contract.facets,
+            topic_aliases=contract.topic_aliases,
+            query_contract=contract,
+        )
+
+    def _result_platform_key(self, result: Any) -> str:
+        platform = str(getattr(result, "platform", "") or "").strip()
+        if platform:
+            return platform
+        source_table = str(getattr(result, "source_table", "") or "").strip()
+        if source_table:
+            return source_table.split("_", 1)[0]
+        url = str(getattr(result, "url", "") or "").strip()
+        if "://" in url:
+            parts = url.split("/")
+            if len(parts) > 2:
+                return parts[2]
+        return url or "unknown"
+
+    def _select_platform_balanced_results(self, results: List[Any], max_results: int) -> List[Any]:
+        if max_results <= 0 or len(results) <= max_results:
+            return list(results)
+
+        buckets: Dict[str, List[Any]] = {}
+        order: List[str] = []
+        for result in results:
+            key = self._result_platform_key(result)
+            if key not in buckets:
+                buckets[key] = []
+                order.append(key)
+            buckets[key].append(result)
+
+        selected: List[Any] = []
+        indexes = {key: 0 for key in order}
+        while len(selected) < max_results:
+            added = False
+            for key in order:
+                index = indexes[key]
+                if index >= len(buckets[key]):
+                    continue
+                selected.append(buckets[key][index])
+                indexes[key] += 1
+                added = True
+                if len(selected) >= max_results:
+                    break
+            if not added:
+                break
+        return selected
+
+    def _fresh_date_range(self) -> Optional[Dict[str, str]]:
+        metadata = getattr(self.state, "realtime_prefetch", {}) or {}
+        if not metadata.get("enabled"):
+            return None
+        start_date = metadata.get("fresh_start_date")
+        end_date = metadata.get("fresh_end_date")
+        if not start_date or not end_date:
+            return None
+        return {"start_date": start_date, "end_date": end_date}
+
+    def _contract_publication_date_range(self) -> Optional[Dict[str, str]]:
+        contract = self._query_contract()
+        values = dict(contract.date_range or ())
+        start = values.get("publication_start_date") or values.get("start_date") or values.get("start")
+        end = values.get("publication_end_date") or values.get("end_date") or values.get("end")
+        result: Dict[str, str] = {}
+        for value, output_key in (
+            (start, "publication_start_date"),
+            (end, "publication_end_date"),
+        ):
+            if value is None:
+                continue
+            if not isinstance(value, str) or not self._validate_date_format(value):
+                raise ValueError(f"{output_key} must use YYYY-MM-DD format")
+            result[output_key] = value
+        return result or None
+
+    def _realtime_query_context(self) -> Optional[Dict[str, Any]]:
+        metadata = getattr(self.state, "realtime_prefetch", {}) or {}
+        if not metadata.get("enabled"):
+            return None
+        if metadata.get("success") is not True:
+            raise RealtimePrefetchError(
+                metadata.get("error") or "MindSpider realtime prefetch failed"
+            )
+        successful_platforms = metadata.get("successful_platforms")
+        platforms = successful_platforms if successful_platforms is not None else metadata.get("platforms")
+        context = {
+            "crawl_started_at": metadata.get("started_at"),
+            "crawl_finished_at": metadata.get("finished_at"),
+            "crawl_keywords": metadata.get("keywords"),
+            "platforms": platforms,
+        }
+        if not all(
+            (
+                context["crawl_started_at"],
+                context["crawl_finished_at"],
+                context["crawl_keywords"],
+                context["platforms"],
+            )
+        ):
+            raise RealtimePrefetchError(
+                "MindSpider realtime prefetch returned incomplete provenance metadata"
+            )
+        publication_range = self._contract_publication_date_range()
+        if publication_range:
+            context.update(publication_range)
+        if metadata.get("platform_windows"):
+            context["platform_windows"] = metadata["platform_windows"]
+        return context
+
+    def _abort_realtime_report_without_evidence(self) -> None:
+        """Stop realtime Insight reports before formatting when no DB evidence was found."""
+        if not getattr(self.config, "ENABLE_REALTIME_MINDS", False):
+            return
+
+        try:
+            self._realtime_query_context()
+        except RealtimePrefetchError as exc:
+            message = f"实时采集证据边界无效，禁止生成或保存报告：{exc}"
+            logger.warning(message)
+            self._emit_progress(89, "invalid_realtime_evidence_context", phase="failed")
+            raise EvidenceGuardError(message) from exc
+
+        search_history_count = sum(
+            len(getattr(paragraph.research, "search_history", []) or [])
+            for paragraph in self.state.paragraphs
+        )
+        if search_history_count > 0:
+            return
+
+        prefetch = getattr(self.state, "realtime_prefetch", {}) or {}
+        crawler_result = prefetch.get("crawler_result") or {}
+        crawl_results = crawler_result.get("crawl_results") or {}
+        total_notes = crawl_results.get("total_notes", 0)
+        total_comments = crawl_results.get("total_comments", 0)
+        historical_hits = crawl_results.get("historical_hits") or {}
+        historical_total_notes = historical_hits.get(
+            "total_notes",
+            historical_hits.get("notes_count", 0),
+        )
+        historical_total_comments = historical_hits.get(
+            "total_comments",
+            historical_hits.get("comments_count", 0),
+        )
+        message = (
+            "实时采集后数据库检索没有 search_history 原始证据，禁止生成或保存报告；"
+            f"MindSpider total_notes={total_notes}, total_comments={total_comments}; "
+            f"historical_hits total_notes={historical_total_notes}, "
+            f"total_comments={historical_total_comments}"
+        )
+        logger.warning(message)
+        self._emit_progress(89, "no_search_history_evidence", phase="failed")
+        raise EvidenceGuardError(message)
     
     def _generate_report_structure(self, query: str):
         """生成报告结构"""
@@ -586,8 +977,12 @@ class DeepSearchAgent:
         )
         
         # 准备搜索输入
+        contract = self._query_contract()
         search_input = {
-            "query": self.state.query,
+            "query": contract.topic,
+            "original_query": contract.original_query,
+            "topic_aliases": list(contract.topic_aliases),
+            "facets": list(contract.facets),
             "title": paragraph.title,
             "content": paragraph.content
         }
@@ -615,11 +1010,17 @@ class DeepSearchAgent:
         search_kwargs["topic_anchor"] = self._topic_anchor()
         search_kwargs["topic_aliases"] = self._topic_aliases()
         search_kwargs["facets"] = self._topic_facets()
+        realtime_context = self._realtime_query_context()
+        fresh_range = self._fresh_date_range()
+        if realtime_context:
+            logger.info("  - 实时采集已启用：使用本次抓取元数据搜索")
+            search_tool = "search_topic_realtime"
+            search_kwargs.update(realtime_context)
         
         # 处理需要日期的工具
         if search_tool in ["search_topic_by_date", "search_topic_on_platform"]:
-            start_date = search_output.get("start_date")
-            end_date = search_output.get("end_date")
+            start_date = search_kwargs.get("start_date") or search_output.get("start_date")
+            end_date = search_kwargs.get("end_date") or search_output.get("end_date")
             
             if start_date and end_date:
                 # 验证日期格式
@@ -640,6 +1041,9 @@ class DeepSearchAgent:
             platform = search_output.get("platform")
             if platform:
                 search_kwargs["platform"] = platform
+                if fresh_range:
+                    search_kwargs.setdefault("start_date", fresh_range["start_date"])
+                    search_kwargs.setdefault("end_date", fresh_range["end_date"])
                 logger.info(f"  - 指定平台: {platform}")
             else:
                 logger.warning(f"    search_topic_on_platform工具缺少平台参数，改用全局搜索")
@@ -674,7 +1078,7 @@ class DeepSearchAgent:
                 max_results = min(len(search_response.results), self.config.MAX_SEARCH_RESULTS_FOR_LLM)
             else:
                 max_results = len(search_response.results)  # 不限制，传递所有结果
-            for result in search_response.results[:max_results]:
+            for result in self._select_platform_balanced_results(search_response.results, max_results):
                 search_results.append({
                     'title': result.title_or_content,
                     'url': result.url or "",
@@ -683,6 +1087,8 @@ class DeepSearchAgent:
                     'raw_content': result.title_or_content,
                     'published_date': result.publish_time.isoformat() if result.publish_time else None,
                     'platform': result.platform,
+                    'source_table': result.source_table,
+                    'source_keyword': result.source_keyword or search_query,
                     'content_type': result.content_type,
                     'author': result.author_nickname,
                     'engagement': result.engagement
@@ -743,8 +1149,12 @@ class DeepSearchAgent:
             )
             
             # 准备反思输入
+            contract = self._query_contract()
             reflection_input = {
-                "query": self.state.query,
+                "query": contract.topic,
+                "original_query": contract.original_query,
+                "topic_aliases": list(contract.topic_aliases),
+                "facets": list(contract.facets),
                 "title": paragraph.title,
                 "content": paragraph.content,
                 "paragraph_latest_state": paragraph.research.latest_summary
@@ -766,6 +1176,12 @@ class DeepSearchAgent:
             search_kwargs["topic_anchor"] = self._topic_anchor()
             search_kwargs["topic_aliases"] = self._topic_aliases()
             search_kwargs["facets"] = self._topic_facets()
+            realtime_context = self._realtime_query_context()
+            fresh_range = self._fresh_date_range()
+            if realtime_context:
+                logger.info("    实时采集已启用：使用本次抓取元数据搜索")
+                search_tool = "search_topic_realtime"
+                search_kwargs.update(realtime_context)
             self._emit_progress(
                 self._paragraph_progress(paragraph_index, reflection_mid),
                 f"paragraph_{paragraph_index + 1}_reflection_{reflection_i + 1}_search"
@@ -773,8 +1189,8 @@ class DeepSearchAgent:
             
             # 处理需要日期的工具
             if search_tool in ["search_topic_by_date", "search_topic_on_platform"]:
-                start_date = reflection_output.get("start_date")
-                end_date = reflection_output.get("end_date")
+                start_date = search_kwargs.get("start_date") or reflection_output.get("start_date")
+                end_date = search_kwargs.get("end_date") or reflection_output.get("end_date")
                 
                 if start_date and end_date:
                     # 验证日期格式
@@ -795,6 +1211,9 @@ class DeepSearchAgent:
                 platform = reflection_output.get("platform")
                 if platform:
                     search_kwargs["platform"] = platform
+                    if fresh_range:
+                        search_kwargs.setdefault("start_date", fresh_range["start_date"])
+                        search_kwargs.setdefault("end_date", fresh_range["end_date"])
                     logger.info(f"    指定平台: {platform}")
                 else:
                     logger.warning(f"      search_topic_on_platform工具缺少平台参数，改用全局搜索")
@@ -832,7 +1251,7 @@ class DeepSearchAgent:
                     max_results = min(len(search_response.results), self.config.MAX_SEARCH_RESULTS_FOR_LLM)
                 else:
                     max_results = len(search_response.results)  # 不限制，传递所有结果
-                for result in search_response.results[:max_results]:
+                for result in self._select_platform_balanced_results(search_response.results, max_results):
                     search_results.append({
                         'title': result.title_or_content,
                         'url': result.url or "",
@@ -841,6 +1260,8 @@ class DeepSearchAgent:
                         'raw_content': result.title_or_content,
                         'published_date': result.publish_time.isoformat() if result.publish_time else None,
                         'platform': result.platform,
+                        'source_table': result.source_table,
+                        'source_keyword': result.source_keyword or search_query,
                         'content_type': result.content_type,
                         'author': result.author_nickname,
                         'engagement': result.engagement
@@ -897,6 +1318,7 @@ class DeepSearchAgent:
                 "topic_anchor": self._topic_anchor(),
                 "topic_aliases": list(self._topic_aliases()),
                 "facets": list(self._topic_facets()),
+                "topic_contract": self._query_contract().to_filter_payload(),
             })
         
         # 格式化报告

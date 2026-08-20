@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import json
 import subprocess
 from datetime import datetime, timezone
 from pathlib import Path
@@ -10,6 +11,7 @@ from typing import Any, Mapping, Optional
 
 from .mindspider_executor import MindSpiderCommand, redact_command
 from .mindspider_worker import PlatformProcessResult
+from .platform_process_outcome import validate_process_outcome
 
 
 def _safe_component(value: str) -> str:
@@ -38,9 +40,11 @@ class MindSpiderProcessRunner:
     def run(self, command: MindSpiderCommand, *, timeout_sec: int, crawl_id: str):
         argv = command.argv()
         log_path = self._log_path(crawl_id, command.platform)
+        outcome_path = log_path.with_suffix(".outcome.json")
         log_path.parent.mkdir(parents=True, exist_ok=True)
         child_environment = dict(self.base_environment)
         child_environment.update(command.child_environment())
+        child_environment["MINDSPIDER_OUTCOME_PATH"] = str(outcome_path)
         popen_options = {
             "cwd": str(command.media_crawler_root),
             "env": child_environment,
@@ -75,15 +79,25 @@ class MindSpiderProcessRunner:
             except subprocess.TimeoutExpired:
                 self.supervisor.cancel_crawl(crawl_id)
                 raise
-        error = self._read_tail(log_path) if return_code else None
+            self.supervisor.mark_exited(crawl_id, command.platform, process.pid)
+        error = "MindSpider process failed" if return_code else None
+        outcome = self._read_outcome(outcome_path)
+        if outcome is not None:
+            successful = outcome["fetch_state"] in {"completed", "empty"}
+            if successful != (int(return_code) == 0):
+                outcome = None
         return PlatformProcessResult(
             return_code=int(return_code),
             error=error,
             log_path=str(log_path),
+            outcome=outcome,
         )
 
     def cancel(self, crawl_id: str):
         return self.supervisor.cancel_crawl(crawl_id)
+
+    def verify_process_cleanup(self, crawl_id: str):
+        return self.supervisor.verify_crawl_exited(crawl_id)
 
     def _log_path(self, crawl_id: str, platform: str) -> Path:
         stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")
@@ -97,3 +111,13 @@ class MindSpiderProcessRunner:
     def _read_tail(path: Path, maximum: int = 4000) -> str:
         data = path.read_bytes()
         return data[-maximum:].decode("utf-8", errors="replace")
+
+    @staticmethod
+    def _read_outcome(path: Path, maximum: int = 4096):
+        try:
+            data = path.read_bytes()
+            if len(data) > maximum:
+                return None
+            return validate_process_outcome(json.loads(data.decode("utf-8")))
+        except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+            return None

@@ -142,3 +142,61 @@ def test_process_ledger_has_unique_identity_per_crawl_platform_role(tmp_path):
 
     assert any(row[1] == "uq_crawl_process_identity" and row[2] == 1 for row in indexes)
     assert supervisor.list_processes("crawl-1")[0]["parent_pid"] == 55
+
+
+def test_owned_process_natural_exit_updates_only_exact_ledger_entry(tmp_path):
+    supervisor = ProcessSupervisor.sqlite(
+        tmp_path / "processes.sqlite3",
+        inspector=FakeInspector(),
+        terminator=RecordingTerminator(),
+    )
+    supervisor.register("crawl-1", "wb", _identity(101), "owned", "crawler")
+    supervisor.register("crawl-1", "bili", _identity(202, fingerprint="def"), "owned", "crawler")
+
+    assert supervisor.mark_exited("crawl-1", "wb", 101) is True
+
+    rows = {row["platform"]: row for row in supervisor.list_processes("crawl-1")}
+    assert rows["wb"]["cleanup_status"] == "exited"
+    assert rows["wb"]["cleaned_at"] is not None
+    assert rows["bili"]["cleanup_status"] == "registered"
+
+
+def test_cleanup_verification_accepts_only_closed_owned_processes(tmp_path):
+    inspector = FakeInspector()
+    supervisor = ProcessSupervisor.sqlite(
+        tmp_path / "processes.sqlite3",
+        inspector=inspector,
+        terminator=RecordingTerminator(),
+    )
+    supervisor.register("crawl-1", "wb", _identity(101), "owned", "crawler")
+    supervisor.register("crawl-1", "bili", _identity(202), "borrowed", "cdp_browser")
+    assert supervisor.mark_exited("crawl-1", "wb", 101) is True
+
+    assert supervisor.verify_crawl_exited("crawl-1") == {
+        "owned_count": 1,
+        "exited_count": 1,
+        "live_count": 0,
+        "unverified_count": 0,
+        "all_exited": True,
+    }
+
+
+def test_cleanup_verification_rejects_live_identity_even_if_marked_exited(tmp_path):
+    identity = _identity(101)
+    supervisor = ProcessSupervisor.sqlite(
+        tmp_path / "processes.sqlite3",
+        inspector=FakeInspector({101: identity}),
+        terminator=RecordingTerminator(),
+    )
+    supervisor.register("crawl-1", "wb", identity, "owned", "crawler")
+    assert supervisor.mark_exited("crawl-1", "wb", 101) is True
+
+    result = supervisor.verify_crawl_exited("crawl-1")
+
+    assert result == {
+        "owned_count": 1,
+        "exited_count": 0,
+        "live_count": 1,
+        "unverified_count": 0,
+        "all_exited": False,
+    }

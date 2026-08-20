@@ -62,6 +62,8 @@ class MindSpiderCommand:
     max_notes: int
     headless: bool
     get_comments: bool
+    allow_interactive_login: bool = False
+    get_media: bool = False
     cookie: Optional[str] = None
     database_environment: Optional[Mapping[str, str]] = None
 
@@ -104,6 +106,8 @@ class MindSpiderCommand:
             str(bool(self.headless)).lower(),
             "--get_comment",
             str(bool(self.get_comments)).lower(),
+            "--get_media",
+            str(bool(self.get_media)).lower(),
         ]
         if login_type == "cookie":
             if not self.cookie:
@@ -119,11 +123,15 @@ class MindSpiderCommand:
             "MINDSPIDER_DB_NAME",
             "MINDSPIDER_DB_PORT",
         }
-        return {
+        result = {
             key: str(value)
             for key, value in (self.database_environment or {}).items()
             if key in allowed and value is not None
         }
+        result["MINDSPIDER_ALLOW_INTERACTIVE_LOGIN"] = (
+            "true" if self.allow_interactive_login else "false"
+        )
+        return result
 
 
 def redact_command(argv: List[str]) -> str:

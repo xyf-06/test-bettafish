@@ -7,14 +7,47 @@ class InvalidStateTransition(ValueError):
     pass
 
 
-TERMINAL_STATES = frozenset({"completed", "empty", "failed", "timed_out", "cancelled"})
+TERMINAL_STATES = frozenset(
+    {
+        "completed",
+        "empty",
+        "rate_limited",
+        "verification_required",
+        "failed",
+        "timed_out",
+        "cancelled",
+    }
+)
 
 _TRANSITIONS = {
     "queued": {"probing_login", "cancelled"},
-    "probing_login": {"authenticated", "waiting_login", "retrying", "failed", "cancelled"},
-    "waiting_login": {"authenticated", "timed_out", "cancelled"},
+    "probing_login": {
+        "authenticated",
+        "waiting_login",
+        "rate_limited",
+        "verification_required",
+        "retrying",
+        "failed",
+        "cancelled",
+    },
+    "waiting_login": {
+        "authenticated",
+        "rate_limited",
+        "verification_required",
+        "timed_out",
+        "failed",
+        "cancelled",
+    },
     "authenticated": {"crawling", "cancelled"},
-    "crawling": {"verifying", "retrying", "timed_out", "failed", "cancelled"},
+    "crawling": {
+        "verifying",
+        "rate_limited",
+        "verification_required",
+        "retrying",
+        "timed_out",
+        "failed",
+        "cancelled",
+    },
     "verifying": {"completed", "empty", "failed", "cancelled"},
     "retrying": {"probing_login", "crawling", "failed", "cancelled"},
     "stale": {"retrying", "failed", "cancelled"},

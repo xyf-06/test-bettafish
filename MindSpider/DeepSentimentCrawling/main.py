@@ -6,6 +6,7 @@ DeepSentimentCrawling模块 - 主工作流程
 """
 
 import sys
+import json
 import argparse
 from datetime import date, datetime
 from pathlib import Path
@@ -96,6 +97,65 @@ class DeepSentimentCrawling:
         
         return final_report
     
+    def run_keyword_crawling(self, keywords: List[str], target_date: date = None,
+                            platforms: List[str] = None,
+                            max_notes_per_platform: int = 50,
+                            login_type: str = "qrcode",
+                            allow_interactive_login: bool = False) -> Dict:
+        """
+        Execute a crawl with explicit keywords supplied by the caller.
+
+        This bypasses KeywordManager/daily_topics so realtime Insight runs do
+        not drift into old topic data or default keywords.
+        """
+        if not target_date:
+            target_date = date.today()
+
+        clean_keywords = []
+        for keyword in keywords or []:
+            keyword = str(keyword).strip()
+            if keyword and keyword not in clean_keywords:
+                clean_keywords.append(keyword)
+
+        if not clean_keywords:
+            return {"success": False, "error": "没有可用的实时关键词"}
+
+        if not platforms:
+            platforms = self.supported_platforms
+
+        unknown_platforms = [platform for platform in platforms if platform not in self.supported_platforms]
+        if unknown_platforms:
+            return {
+                "success": False,
+                "error": f"不支持的平台: {', '.join(unknown_platforms)}",
+                "unknown_platforms": unknown_platforms,
+            }
+
+        print(f"🚀 开始执行 {target_date} 的实时关键词爬取任务")
+        print(f"目标平台: {platforms}")
+        print(f"实时关键词: {clean_keywords}")
+
+        if allow_interactive_login:
+            crawl_results = self.platform_crawler.run_multi_platform_crawl_by_keywords(
+                clean_keywords,
+                platforms,
+                login_type,
+                max_notes_per_platform,
+                allow_interactive_login=allow_interactive_login,
+            )
+        else:
+            crawl_results = self.platform_crawler.run_multi_platform_crawl_by_keywords(
+                clean_keywords, platforms, login_type, max_notes_per_platform
+            )
+
+        return {
+            "date": target_date.isoformat(),
+            "keywords": clean_keywords,
+            "platforms": platforms,
+            "crawl_results": crawl_results,
+            "success": crawl_results.get("successful_tasks", 0) > 0,
+        }
+
     def run_platform_crawling(self, platform: str, target_date: date = None,
                              max_keywords: int = 50, max_notes: int = 50,
                              login_type: str = "qrcode") -> Dict:
@@ -198,14 +258,20 @@ def main():
     parser.add_argument("--platforms", type=str, nargs='+', 
                        choices=['xhs', 'dy', 'ks', 'bili', 'wb', 'tieba', 'zhihu'],
                        help="指定多个平台进行爬取")
+    parser.add_argument("--login", type=str, choices=['xhs', 'dy', 'ks', 'bili', 'wb', 'tieba', 'zhihu'],
+                       help="打开可见浏览器执行一次交互登录，并保存平台登录状态")
     
     # 爬取参数
     parser.add_argument("--max-keywords", type=int, default=50, 
                        help="每个平台最大关键词数量 (默认: 50)")
     parser.add_argument("--max-notes", type=int, default=50,
                        help="每个平台最大爬取内容数量 (默认: 50)")
+    parser.add_argument("--keywords", type=str, nargs='+',
+                       help="直接指定实时爬取关键词；提供后不会读取 daily_topics 或默认关键词")
     parser.add_argument("--login-type", type=str, choices=['qrcode', 'phone', 'cookie'], 
                        default='qrcode', help="登录方式 (默认: qrcode)")
+    parser.add_argument("--allow-interactive-login", action="store_true",
+                       help="cookie 不可用时允许打开可见浏览器手动登录，然后继续本次爬取")
     
     # 功能参数
     parser.add_argument("--list-topics", action="store_true", help="列出最近的话题数据")
@@ -237,12 +303,36 @@ def main():
         if args.list_topics:
             crawler.list_available_topics(args.days)
             return
+
+        if args.login:
+            result = crawler.platform_crawler.run_interactive_login(args.login, args.login_type)
+            print(json.dumps(result, ensure_ascii=False, default=str))
+            if result.get("success"):
+                print(f"\n{args.login} 登录流程完成，后续自动抓取请使用 --login-type cookie")
+            else:
+                print(f"\n{args.login} 登录流程失败: {result.get('error', '未知错误')}")
+                sys.exit(1)
+            return
         
         # 测试模式调整参数
         if args.test:
             args.max_keywords = min(args.max_keywords, 10)
             args.max_notes = min(args.max_notes, 10)
             print("测试模式：限制关键词和内容数量")
+
+        if args.keywords:
+            platforms = args.platforms if args.platforms else ([args.platform] if args.platform else None)
+            result = crawler.run_keyword_crawling(
+                args.keywords, target_date, platforms, args.max_notes, args.login_type,
+                allow_interactive_login=args.allow_interactive_login
+            )
+            print(json.dumps(result, ensure_ascii=False, default=str))
+            if result['success']:
+                print("\n实时关键词爬取任务完成！")
+            else:
+                print(f"\n实时关键词爬取失败: {result.get('error', '未知错误')}")
+                sys.exit(1)
+            return
         
         # 单平台爬取
         if args.platform:

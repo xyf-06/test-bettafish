@@ -7,7 +7,9 @@ from threading import Lock
 from typing import Any, Mapping
 
 
-_PUBLIC_STATES = frozenset({"authenticated", "unauthenticated", "indeterminate"})
+_PUBLIC_STATES = frozenset(
+    {"authenticated", "unauthenticated", "indeterminate", "verification_required"}
+)
 
 
 @dataclass(frozen=True)
@@ -53,6 +55,8 @@ class PlatformLoginCoordinator:
                 break
         if state == "unauthenticated" and interactive_allowed:
             state = "interactive"
+        elif state == "indeterminate" and interactive_allowed:
+            state = "browser_probe"
         return ProbeDecision(state, attempts=attempts)
 
     def run_interactive(self, platform: str, crawl_id: str, operation, *args, **kwargs):

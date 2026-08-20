@@ -10,9 +10,12 @@ import os
 from typing import List, Dict, Any
 from dataclasses import dataclass
 
-# 添加项目根目录到Python路径以导入config
-sys.path.append(os.path.dirname(os.path.dirname(os.path.dirname(__file__))))
-from config import settings
+# Package imports must not depend on a previously cached top-level config module.
+try:
+    from ..utils.config import settings
+except ImportError:  # pragma: no cover - compatibility for direct script execution
+    sys.path.append(os.path.dirname(os.path.dirname(__file__)))
+    from utils.config import settings
 from loguru import logger
 
 # 添加utils目录到Python路径

@@ -1,7 +1,9 @@
 import asyncio
 import importlib
+import json
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -40,6 +42,8 @@ def test_media_crawler_cli_overrides_limits_and_headless_without_editing_config_
                 "37",
                 "--headless",
                 "true",
+                "--get_media",
+                "false",
                 "--save_data_option",
                 "sqlite",
             ]
@@ -51,6 +55,7 @@ def test_media_crawler_cli_overrides_limits_and_headless_without_editing_config_
     assert config.CRAWLER_MAX_NOTES_COUNT == 37
     assert config.HEADLESS is True
     assert config.CDP_HEADLESS is True
+    assert config.ENABLE_GET_MEIDAS is False
 
 
 def test_structured_command_passes_keywords_as_one_argument_and_all_runtime_overrides():
@@ -64,6 +69,7 @@ def test_structured_command_passes_keywords_as_one_argument_and_all_runtime_over
         max_notes=50,
         headless=True,
         get_comments=True,
+        get_media=False,
         cookie="session=secret",
     )
 
@@ -74,6 +80,7 @@ def test_structured_command_passes_keywords_as_one_argument_and_all_runtime_over
     assert argv[argv.index("--max_notes") + 1] == "50"
     assert argv[argv.index("--headless") + 1] == "true"
     assert argv[argv.index("--get_comment") + 1] == "true"
+    assert argv[argv.index("--get_media") + 1] == "false"
     assert "base_config.py" not in " ".join(argv)
     assert "db_config.py" not in " ".join(argv)
 
@@ -89,6 +96,7 @@ def test_database_credentials_are_passed_only_in_child_environment():
         max_notes=10,
         headless=False,
         get_comments=False,
+        allow_interactive_login=True,
         database_environment={
             "MINDSPIDER_DB_HOST": "db.internal",
             "MINDSPIDER_DB_USER": "crawler",
@@ -100,6 +108,8 @@ def test_database_credentials_are_passed_only_in_child_environment():
 
     assert "top-secret" not in " ".join(command.argv())
     assert command.child_environment()["MINDSPIDER_DB_PASSWORD"] == "top-secret"
+    assert "MINDSPIDER_ALLOW_INTERACTIVE_LOGIN" not in " ".join(command.argv())
+    assert command.child_environment()["MINDSPIDER_ALLOW_INTERACTIVE_LOGIN"] == "true"
 
 
 def test_command_log_redacts_cookie_but_keeps_operational_arguments():
@@ -133,3 +143,130 @@ def test_command_rejects_empty_or_ambiguous_keywords(keywords):
         command.argv()
 
     assert exc_info.value.code == "INVALID_QUERY_CONTRACT"
+
+
+def test_structured_entry_writes_only_approved_outcome_fields(tmp_path):
+    root = str(MEDIA_CRAWLER_ROOT)
+    if root not in sys.path:
+        sys.path.insert(0, root)
+    module = importlib.import_module("structured_entry")
+    output = tmp_path / "outcome.json"
+
+    module.write_platform_outcome(
+        output,
+        {
+            "version": 1,
+            "login_state": "authenticated",
+            "fetch_state": "failed",
+            "fetch_source": "api",
+            "response_class": "PLATFORM_SCHEMA_CHANGED",
+            "error_code": "PLATFORM_SCHEMA_CHANGED",
+            "probe_reason": "schema_changed",
+        },
+    )
+
+    assert json.loads(output.read_text(encoding="utf-8")) == {
+        "version": 1,
+        "login_state": "authenticated",
+        "fetch_state": "failed",
+        "fetch_source": "api",
+        "response_class": "PLATFORM_SCHEMA_CHANGED",
+        "error_code": "PLATFORM_SCHEMA_CHANGED",
+        "probe_reason": "schema_changed",
+    }
+
+    with pytest.raises(ValueError):
+        module.write_platform_outcome(output, {"fetch_state": "failed", "token": "secret"})
+
+
+@pytest.mark.parametrize(
+    ("error", "expected"),
+    [
+        (
+            type("VerificationRequired", (RuntimeError,), {})("secret-user-content"),
+            (
+                "verification_required",
+                "browser",
+                "PLATFORM_VERIFICATION_REQUIRED",
+            ),
+        ),
+        (
+            type("ResponseSchemaChanged", (RuntimeError,), {})("shape"),
+            ("failed", "api", "PLATFORM_SCHEMA_CHANGED"),
+        ),
+        (
+            type("IPBlockError", (RuntimeError,), {})("blocked"),
+            ("rate_limited", "api", "PLATFORM_RATE_LIMITED"),
+        ),
+        (
+            type(
+                "PlatformResponseError",
+                (RuntimeError,),
+                {"response_class": "PLATFORM_API_SOFT_BLOCK"},
+            )("soft block"),
+            ("failed", "browser", "PLATFORM_API_SOFT_BLOCK"),
+        ),
+    ],
+)
+def test_structured_entry_classifies_child_exceptions_without_message_payload(
+    error, expected
+):
+    root = str(MEDIA_CRAWLER_ROOT)
+    if root not in sys.path:
+        sys.path.insert(0, root)
+    module = importlib.import_module("structured_entry")
+
+    outcome = module._failed_outcome(error)
+
+    assert (
+        outcome["fetch_state"],
+        outcome["fetch_source"],
+        outcome["response_class"],
+    ) == expected
+    assert set(outcome) == {
+        "version",
+        "login_state",
+        "fetch_state",
+        "fetch_source",
+        "response_class",
+        "error_code",
+        "probe_reason",
+    }
+    assert str(error) not in json.dumps(outcome)
+
+
+@pytest.mark.parametrize("failing_step", ["writer", "cleanup"])
+def test_structured_entry_preserves_platform_error_when_finalization_fails(
+    monkeypatch, tmp_path, failing_step
+):
+    root = str(MEDIA_CRAWLER_ROOT)
+    if root not in sys.path:
+        sys.path.insert(0, root)
+    module = importlib.import_module("structured_entry")
+    verification_error = type("VerificationRequired", (RuntimeError,), {})
+
+    async def fail_crawl():
+        raise verification_error("sensitive verification payload")
+
+    def cleanup():
+        if failing_step == "cleanup":
+            raise RuntimeError("cleanup failed")
+
+    fake_main = SimpleNamespace(main=fail_crawl, cleanup=cleanup, crawler=None)
+    monkeypatch.setitem(sys.modules, "main", fake_main)
+    monkeypatch.setenv("MINDSPIDER_OUTCOME_PATH", str(tmp_path / "outcome.json"))
+    if failing_step == "writer":
+        monkeypatch.setattr(
+            module,
+            "write_platform_outcome",
+            lambda *args, **kwargs: (_ for _ in ()).throw(RuntimeError("write failed")),
+        )
+
+    loop = asyncio.new_event_loop()
+    asyncio.set_event_loop(loop)
+    try:
+        with pytest.raises(verification_error):
+            module.run()
+    finally:
+        loop.close()
+        asyncio.set_event_loop(None)

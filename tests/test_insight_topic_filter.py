@@ -109,6 +109,60 @@ class TestInsightTopicFilter(unittest.TestCase):
         self.assertIn("iPhone17 Pro Max", report)
         self.assertNotIn("\u884c\u674e\u7bb1", report)
 
+    def test_final_report_reuses_full_topic_contract_for_alias_evidence(self):
+        formatter = ReportFormattingNode(ExplodingLLM())
+
+        report = formatter.run([
+            {
+                "title": "\u5c0f\u7c73\u6c7d\u8f66\u7528\u6237\u53cd\u9988",
+                "paragraph_latest_state": "\u5c0f\u7c73SU7\u7528\u6237\u53cd\u9988\u96c6\u4e2d\u5728\u8f85\u52a9\u9a7e\u9a76\u4f53\u9a8c\u3002[S1]",
+                "topic_contract": {
+                    "topic": "\u5c0f\u7c73\u6c7d\u8f66",
+                    "topic_aliases": ["\u5c0f\u7c73SU7", "SU7", "YU7"],
+                    "facets": ["\u53cd\u9988"],
+                    "original_query": "\u7814\u7a76\u4e3b\u9898\u4ec5\u9650\u5c0f\u7c73\u6c7d\u8f66\uff0c\u8986\u76d6 SU7\u3001YU7 \u7684\u7528\u6237\u53cd\u9988",
+                },
+                "evidence_sources": [
+                    {
+                        "title": "\u5c0f\u7c73SU7\u7528\u6237\u53cd\u9988",
+                        "content": "\u5c0f\u7c73SU7\u7528\u6237\u53cd\u9988\u96c6\u4e2d\u5728\u8f85\u52a9\u9a7e\u9a76\u4f53\u9a8c\u3002",
+                        "source_keyword": "\u5c0f\u7c73SU7 \u53cd\u9988",
+                    },
+                    {
+                        "title": "\u65e0\u5173\u7684\u884c\u674e\u7bb1\u8bc4\u6d4b",
+                        "content": "20\u5bf8\u767b\u673a\u7bb1\u63a8\u8350\u3002",
+                    },
+                ],
+            }
+        ])
+
+        self.assertIn("\u5c0f\u7c73SU7\u7528\u6237\u53cd\u9988", report)
+        self.assertNotIn("\u884c\u674e\u7bb1", report)
+
+    def test_final_report_reports_contract_filter_drop_counts(self):
+        formatter = ReportFormattingNode(ExplodingLLM())
+
+        with self.assertRaisesRegex(ValueError, "topic '\u5c0f\u7c73\u6c7d\u8f66'.*1.*0"):
+            formatter.run([
+                {
+                    "title": "\u5c0f\u7c73\u6c7d\u8f66\u7528\u6237\u53cd\u9988",
+                    "paragraph_latest_state": "\u5c0f\u7c73\u6c7d\u8f66\u7528\u6237\u53cd\u9988\u3002[S1]",
+                    "topic_contract": {
+                        "topic": "\u5c0f\u7c73\u6c7d\u8f66",
+                        "topic_aliases": [],
+                        "facets": [],
+                        "original_query": "\u7814\u7a76\u4e3b\u9898\u4ec5\u9650\u5c0f\u7c73\u6c7d\u8f66",
+                    },
+                    "topic_anchor": "\u5c0f\u7c73\u6c7d\u8f66",
+                    "evidence_sources": [
+                        {
+                            "title": "\u5c0f\u7c73SU7\u7528\u6237\u53cd\u9988",
+                            "content": "\u5c0f\u7c73SU7\u7528\u6237\u53cd\u9988\u3002",
+                        }
+                    ],
+                }
+            ])
+
 
 if __name__ == "__main__":
     unittest.main()

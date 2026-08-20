@@ -77,3 +77,21 @@ def test_unknown_platform_has_indeterminate_decision():
     assert coordinator.decide("dy", "crawl-1", interactive_allowed=True) == ProbeDecision(
         "indeterminate", attempts=0
     )
+
+
+def test_indeterminate_probe_delegates_to_browser_only_when_explicitly_allowed():
+    allowed = PlatformLoginCoordinator(
+        {"wb": SequenceProbe(["indeterminate", "indeterminate", "indeterminate"])},
+        indeterminate_retries=2,
+    )
+    denied = PlatformLoginCoordinator(
+        {"wb": SequenceProbe(["indeterminate", "indeterminate", "indeterminate"])},
+        indeterminate_retries=2,
+    )
+
+    assert allowed.decide("wb", "crawl-1", interactive_allowed=True) == ProbeDecision(
+        "browser_probe", attempts=3
+    )
+    assert denied.decide("wb", "crawl-2", interactive_allowed=False) == ProbeDecision(
+        "indeterminate", attempts=3
+    )

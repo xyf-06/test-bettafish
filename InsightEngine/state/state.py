@@ -16,8 +16,15 @@ class Search:
     url: str = ""                      # 搜索结果的链接
     title: str = ""                    # 搜索结果标题
     content: str = ""                  # 搜索返回的内容
+    source_keyword: str = ""           # 触发该证据进入 search_history 的锚定搜索词
+    platform: str = ""                 # 证据来源平台
+    source_table: str = ""             # 证据来源数据表
+    content_type: str = ""             # 证据内容类型
     score: Optional[float] = None      # 相关度评分
     timestamp: str = field(default_factory=lambda: datetime.now().isoformat())
+    published_date: Optional[str] = None  # 原始内容公开发布时间
+    author: str = ""                    # 原始内容作者
+    engagement: Dict[str, int] = field(default_factory=dict)  # 原始互动数据
     
     def to_dict(self) -> Dict[str, Any]:
         """转换为字典格式"""
@@ -26,8 +33,15 @@ class Search:
             "url": self.url,
             "title": self.title,
             "content": self.content,
+            "source_keyword": self.source_keyword or self.query,
+            "platform": self.platform,
+            "source_table": self.source_table,
+            "content_type": self.content_type,
             "score": self.score,
-            "timestamp": self.timestamp
+            "timestamp": self.timestamp,
+            "published_date": self.published_date,
+            "author": self.author,
+            "engagement": self.engagement,
         }
     
     @classmethod
@@ -38,8 +52,15 @@ class Search:
             url=data.get("url", ""),
             title=data.get("title", ""),
             content=data.get("content", ""),
+            source_keyword=data.get("source_keyword") or data.get("query", ""),
+            platform=data.get("platform", ""),
+            source_table=data.get("source_table", ""),
+            content_type=data.get("content_type", ""),
             score=data.get("score"),
-            timestamp=data.get("timestamp", datetime.now().isoformat())
+            timestamp=data.get("timestamp", datetime.now().isoformat()),
+            published_date=data.get("published_date"),
+            author=data.get("author", ""),
+            engagement=data.get("engagement") or {},
         )
 
 
@@ -63,7 +84,14 @@ class Research:
                 url=result.get("url", ""),
                 title=result.get("title", ""),
                 content=result.get("content", ""),
-                score=result.get("score")
+                source_keyword=result.get("source_keyword") or query,
+                platform=result.get("platform", ""),
+                source_table=result.get("source_table", ""),
+                content_type=result.get("content_type", ""),
+                score=result.get("score"),
+                published_date=result.get("published_date"),
+                author=result.get("author", ""),
+                engagement=result.get("engagement") or {},
             )
             self.add_search(search)
     
@@ -149,6 +177,11 @@ class State:
     is_completed: bool = False                                     # 是否完成
     created_at: str = field(default_factory=lambda: datetime.now().isoformat())
     updated_at: str = field(default_factory=lambda: datetime.now().isoformat())
+    realtime_prefetch: Dict[str, Any] = field(default_factory=dict)
+    job_id: str = ""
+    crawl_id: str = ""
+    contract_id: str = ""
+    evidence_ids: List[str] = field(default_factory=list)
     
     def add_paragraph(self, title: str, content: str) -> int:
         """
@@ -217,7 +250,12 @@ class State:
             "final_report": self.final_report,
             "is_completed": self.is_completed,
             "created_at": self.created_at,
-            "updated_at": self.updated_at
+            "updated_at": self.updated_at,
+            "realtime_prefetch": self.realtime_prefetch,
+            "job_id": self.job_id,
+            "crawl_id": self.crawl_id,
+            "contract_id": self.contract_id,
+            "evidence_ids": list(self.evidence_ids),
         }
     
     def to_json(self, indent: int = 2) -> str:
@@ -236,7 +274,12 @@ class State:
             final_report=data.get("final_report", ""),
             is_completed=data.get("is_completed", False),
             created_at=data.get("created_at", datetime.now().isoformat()),
-            updated_at=data.get("updated_at", datetime.now().isoformat())
+            updated_at=data.get("updated_at", datetime.now().isoformat()),
+            realtime_prefetch=data.get("realtime_prefetch", {}),
+            job_id=data.get("job_id", ""),
+            crawl_id=data.get("crawl_id", ""),
+            contract_id=data.get("contract_id", ""),
+            evidence_ids=list(data.get("evidence_ids", [])),
         )
     
     @classmethod

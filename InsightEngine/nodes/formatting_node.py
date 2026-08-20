@@ -91,9 +91,26 @@ class ReportFormattingNode(BaseNode):
             grounded_paragraphs = []
             for paragraph in paragraphs_data:
                 evidence_sources = paragraph.get("evidence_sources") or []
-                topic_anchor = paragraph.get("topic_anchor") or paragraph.get("query") or ""
+                filter_contract = paragraph.get("topic_contract")
+                if not isinstance(filter_contract, dict) or not filter_contract.get("topic"):
+                    filter_contract = {
+                        "topic": paragraph.get("topic_anchor") or paragraph.get("query") or "",
+                        "topic_aliases": paragraph.get("topic_aliases") or [],
+                        "facets": paragraph.get("facets") or [],
+                        "original_query": paragraph.get("original_query") or "",
+                    }
+                topic_anchor = str(filter_contract.get("topic") or "").strip()
                 if topic_anchor:
-                    evidence_sources = filter_topic_relevant_sources(evidence_sources, topic_anchor)
+                    before_count = len(evidence_sources)
+                    evidence_sources = filter_topic_relevant_sources(
+                        evidence_sources,
+                        filter_contract,
+                    )
+                    if before_count and not evidence_sources:
+                        raise EvidenceGuardError(
+                            "topic '{}' contract filtering removed all evidence "
+                            "(before={}, after=0)".format(topic_anchor, before_count)
+                        )
                 paragraph_evidence = build_evidence_pack(evidence_sources)
                 content = enforce_grounded_text(
                     paragraph.get("paragraph_latest_state", ""),

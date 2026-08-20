@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import json
 import sys
 from dataclasses import dataclass
 from pathlib import Path
@@ -11,6 +12,7 @@ from urllib.parse import quote_plus
 
 from sqlalchemy import create_engine
 
+from .crawl_audit import CrawlAuditLog
 from .crawl_job_store import CrawlJobStore
 from .crawl_service import CrawlService
 from .error_codes import CRAWLER_PROCESS_FAILED, StructuredCrawlError
@@ -21,6 +23,7 @@ from .platform_login import PlatformLoginCoordinator
 from .sqlalchemy_evidence import SqlAlchemyEvidenceRepository, SqlAlchemyEvidenceVerifier
 from .windows_job_object import WindowsJobObjectManager
 from .crawl_reports import StructuredCrawlReportService
+from .structured_crawl_config import StructuredCrawlFlags, threshold_actions
 
 
 _TRUE_VALUES = frozenset({"1", "true", "yes", "on"})
@@ -48,7 +51,12 @@ class ConfiguredLoginProbe:
         value = str(
             self.environment.get(f"MINDSPIDER_{platform.upper()}_LOGIN_STATE", "indeterminate")
         ).strip().lower()
-        if value not in {"authenticated", "unauthenticated", "indeterminate"}:
+        if value not in {
+            "authenticated",
+            "unauthenticated",
+            "indeterminate",
+            "verification_required",
+        }:
             return "indeterminate"
         return value
 
@@ -60,26 +68,43 @@ def build_crawl_service(
     dependencies: Optional[RuntimeDependencies] = None,
 ) -> CrawlService:
     environment = dict(os.environ if environment is None else environment)
-    if str(environment.get("ENABLE_STRUCTURED_CRAWL", "false")).strip().lower() not in _TRUE_VALUES:
+    flags = StructuredCrawlFlags.from_environment(environment)
+    rollout_actions = _rollout_actions(environment)
+    if not flags.enable_structured_crawl:
         raise StructuredCrawlError(
             CRAWLER_PROCESS_FAILED,
             "Structured crawl runtime is disabled by ENABLE_STRUCTURED_CRAWL",
+        )
+    required_flags = {
+        "ENABLE_DURABLE_CRAWL_STORE": flags.enable_durable_crawl_store,
+        "ENABLE_OWNED_PROCESS_SUPERVISION": flags.enable_owned_process_supervision,
+    }
+    disabled_guarantees = [name for name, enabled in required_flags.items() if not enabled]
+    if disabled_guarantees:
+        raise StructuredCrawlError(
+            CRAWLER_PROCESS_FAILED,
+            "Structured crawl guarantee is disabled: " + ", ".join(disabled_guarantees),
         )
 
     project_root = Path(project_root).resolve()
     state_root = project_root / ".bettafish"
     store = CrawlJobStore(state_root / "crawl_jobs.sqlite3")
+    audit = CrawlAuditLog(state_root / "crawl_audit.jsonl")
     dependencies = dependencies or RuntimeDependencies()
 
     content_engine = dependencies.content_engine or _content_engine(environment)
     evidence_repository = SqlAlchemyEvidenceRepository(content_engine)
     evidence_repository.initialize_schema()
     evidence_verifier = SqlAlchemyEvidenceVerifier(store, evidence_repository)
-    report_publisher = StructuredCrawlReportService(
-        store,
-        evidence_repository,
-        reports_root=state_root / "crawl_reports",
-    )
+    report_publisher = None
+    if flags.report_publication_enabled:
+        report_publisher = StructuredCrawlReportService(
+            store,
+            evidence_repository,
+            reports_root=state_root / "crawl_reports",
+            audit=audit,
+            rollout_actions=rollout_actions,
+        )
 
     login_probe = dependencies.login_probe or PlatformLoginCoordinator(
         {
@@ -108,6 +133,9 @@ def build_crawl_service(
         process_runner=process_runner,
         evidence_verifier=evidence_verifier,
         report_publisher=report_publisher,
+        audit=audit,
+        rollout_actions=rollout_actions,
+        database_environment=_mindspider_database_environment(environment),
         python_executable=dependencies.python_executable or Path(sys.executable),
         media_crawler_root=(
             project_root / "MindSpider" / "DeepSentimentCrawling" / "MediaCrawler"
@@ -118,7 +146,43 @@ def build_crawl_service(
         executor=executor,
         login_probe=login_probe,
         evidence_repository=evidence_repository,
+        audit=audit,
+        rollout_actions=rollout_actions,
     )
+
+
+def _rollout_actions(environment: Mapping[str, str]) -> Mapping[str, Any]:
+    raw = str(environment.get("STRUCTURED_CRAWL_METRICS_JSON") or "").strip()
+    if not raw:
+        return threshold_actions({})
+    try:
+        metrics = json.loads(raw)
+    except json.JSONDecodeError as exc:
+        raise StructuredCrawlError(
+            CRAWLER_PROCESS_FAILED,
+            "STRUCTURED_CRAWL_METRICS_JSON must be valid JSON",
+        ) from exc
+    if not isinstance(metrics, Mapping):
+        raise StructuredCrawlError(
+            CRAWLER_PROCESS_FAILED,
+            "STRUCTURED_CRAWL_METRICS_JSON must contain a JSON object",
+        )
+    return threshold_actions(metrics)
+
+
+def _mindspider_database_environment(environment: Mapping[str, str]) -> Mapping[str, str]:
+    names = {
+        "DB_HOST": "MINDSPIDER_DB_HOST",
+        "DB_USER": "MINDSPIDER_DB_USER",
+        "DB_PASSWORD": "MINDSPIDER_DB_PASSWORD",
+        "DB_NAME": "MINDSPIDER_DB_NAME",
+        "DB_PORT": "MINDSPIDER_DB_PORT",
+    }
+    return {
+        target: str(environment[source])
+        for source, target in names.items()
+        if environment.get(source) is not None and str(environment[source]) != ""
+    }
 
 
 def _content_engine(environment: Mapping[str, str]):

@@ -18,6 +18,7 @@ from sqlalchemy import (
     UniqueConstraint,
     and_,
     select,
+    inspect,
 )
 from sqlalchemy.exc import IntegrityError
 
@@ -40,6 +41,29 @@ def _timestamp_milliseconds(value: Any) -> int:
     return int(parsed.timestamp() * 1000)
 
 
+_MIGRATION_DEFINITIONS = {
+    "job_id": "VARCHAR(80) NOT NULL DEFAULT ''",
+    "query_keyword": "VARCHAR(255) NOT NULL DEFAULT ''",
+    "fetch_source": "VARCHAR(20) NOT NULL DEFAULT 'api'",
+    "source_url": "TEXT NOT NULL DEFAULT ''",
+}
+
+
+def _migration_statements(
+    dialect_name: str, table_name: str, column_name: str
+) -> tuple[str, ...]:
+    if column_name == "source_url" and dialect_name in {"mysql", "mariadb"}:
+        return (
+            f"ALTER TABLE {table_name} ADD COLUMN source_url TEXT NULL",
+            f"UPDATE {table_name} SET source_url = '' WHERE source_url IS NULL",
+            f"ALTER TABLE {table_name} MODIFY COLUMN source_url TEXT NOT NULL",
+        )
+    return (
+        f"ALTER TABLE {table_name} ADD COLUMN {column_name} "
+        f"{_MIGRATION_DEFINITIONS[column_name]}",
+    )
+
+
 class SqlAlchemyEvidenceRepository:
     def __init__(self, engine):
         self.engine = engine
@@ -48,15 +72,19 @@ class SqlAlchemyEvidenceRepository:
             "crawl_evidence_links",
             self.metadata,
             Column("evidence_id", String(80), primary_key=True),
+            Column("job_id", String(80), nullable=False),
             Column("crawl_id", String(80), nullable=False),
             Column("contract_id", String(64), nullable=False),
             Column("platform", String(20), nullable=False),
             Column("content_type", String(30), nullable=False),
             Column("source_id", String(255), nullable=False),
             Column("requested_keyword", String(255), nullable=False),
+            Column("query_keyword", String(255), nullable=False),
             Column("fetched_at", String(40), nullable=False),
+            Column("source_url", Text, nullable=False),
             Column("relevance_score", Float, nullable=False),
             Column("accepted", Boolean, nullable=False),
+            Column("fetch_source", String(20), nullable=False, server_default="api"),
             Column("rejection_reason", String(100)),
             Column("created_at", String(40), nullable=False),
             UniqueConstraint(
@@ -79,6 +107,28 @@ class SqlAlchemyEvidenceRepository:
 
     def initialize_schema(self) -> None:
         self.metadata.create_all(self.engine, tables=[self.links])
+        columns = {
+            column["name"]: column
+            for column in inspect(self.engine).get_columns(self.links.name)
+        }
+        dialect_name = self.engine.dialect.name
+        with self.engine.begin() as connection:
+            for column in _MIGRATION_DEFINITIONS:
+                statements = ()
+                if column not in columns:
+                    statements = _migration_statements(
+                        dialect_name, self.links.name, column
+                    )
+                elif (
+                    column == "source_url"
+                    and dialect_name in {"mysql", "mariadb"}
+                    and columns[column].get("nullable", True)
+                ):
+                    statements = _migration_statements(
+                        dialect_name, self.links.name, column
+                    )[1:]
+                for statement in statements:
+                    connection.exec_driver_sql(statement)
 
     def find_sources(
         self,
@@ -91,6 +141,7 @@ class SqlAlchemyEvidenceRepository:
         if not keywords:
             return []
         table, spec = self._source_table(platform, content_type)
+        fetched_column = self._fetched_column(table, spec)
         statement = (
             select(
                 table.c[spec.id_column].cast(String).label("source_id"),
@@ -98,11 +149,11 @@ class SqlAlchemyEvidenceRepository:
                 self._column_or_literal(table, spec.content_expression, "content"),
                 table.c[self._plain_column(spec.url_expression)].label("source_url"),
                 table.c[spec.keyword_column].label("source_keyword"),
-                table.c[spec.fetched_column].label("source_add_ts"),
+                fetched_column.label("source_add_ts"),
             )
             .where(table.c[spec.keyword_column].in_(list(keywords)))
-            .where(table.c[spec.fetched_column] >= _timestamp_milliseconds(started_at))
-            .order_by(table.c[spec.fetched_column], table.c[spec.id_column])
+            .where(fetched_column >= _timestamp_milliseconds(started_at))
+            .order_by(fetched_column, table.c[spec.id_column])
         )
         with self.engine.connect() as connection:
             return [dict(row) for row in connection.execute(statement).mappings().all()]
@@ -114,17 +165,30 @@ class SqlAlchemyEvidenceRepository:
             raise EvidenceOwnershipError(
                 f"Evidence does not belong to {link.crawl_id}/{link.contract_id}/{link.platform}"
             )
+        source = self._read_source(link.platform, link.content_type, str(link.source_id))
+        if source is None:
+            raise RuntimeError("Evidence source disappeared during verification")
+        source_url = str(link.source_url or source.get("source_url") or "").strip()
+        if link.accepted and not source_url:
+            raise EvidenceOwnershipError("Accepted evidence requires a source URL")
+        query_keyword = str(link.query_keyword or link.requested_keyword or "").strip()
+        if not query_keyword:
+            raise EvidenceOwnershipError("Evidence query_keyword is required")
         values = {
             "evidence_id": f"evidence_{uuid.uuid4().hex}",
+            "job_id": snapshot["job_id"],
             "crawl_id": link.crawl_id,
             "contract_id": link.contract_id,
             "platform": link.platform,
             "content_type": link.content_type,
             "source_id": str(link.source_id),
             "requested_keyword": link.requested_keyword,
+            "query_keyword": query_keyword,
             "fetched_at": link.fetched_at,
+            "source_url": source_url,
             "relevance_score": float(link.relevance_score),
             "accepted": bool(link.accepted),
+            "fetch_source": link.fetch_source,
             "rejection_reason": link.rejection_reason,
             "created_at": _now_iso(),
         }
@@ -143,10 +207,9 @@ class SqlAlchemyEvidenceRepository:
         )
         if item is None:
             raise RuntimeError("Evidence link could not be verified after insert")
-        source = self._read_source(link.platform, link.content_type, str(link.source_id))
-        if source is None:
-            raise RuntimeError("Evidence source disappeared during verification")
+        source_url = str(item.get("source_url") or "").strip()
         item.update(source)
+        item["source_url"] = source_url or str(item.get("source_url") or "")
         item["database_verified"] = True
         item["inserted"] = inserted
         return item
@@ -181,7 +244,9 @@ class SqlAlchemyEvidenceRepository:
         for item in links:
             source = self._read_source(item["platform"], item["content_type"], item["source_id"])
             if source is not None:
+                source_url = str(item.get("source_url") or "").strip()
                 item.update(source)
+                item["source_url"] = source_url or str(item.get("source_url") or "")
                 item["accepted"] = bool(item["accepted"])
                 item["database_verified"] = True
                 result.append(item)
@@ -203,13 +268,14 @@ class SqlAlchemyEvidenceRepository:
 
     def _read_source(self, platform, content_type, source_id):
         table, spec = self._source_table(platform, content_type)
+        fetched_column = self._fetched_column(table, spec)
         statement = select(
             table.c[spec.id_column].cast(String).label("source_id"),
             self._column_or_literal(table, spec.title_expression, "title"),
             self._column_or_literal(table, spec.content_expression, "content"),
             table.c[self._plain_column(spec.url_expression)].label("source_url"),
             table.c[spec.keyword_column].label("source_keyword"),
-            table.c[spec.fetched_column].label("source_add_ts"),
+            fetched_column.label("source_add_ts"),
         ).where(table.c[spec.id_column].cast(String) == str(source_id))
         with self.engine.connect() as connection:
             row = connection.execute(statement).mappings().first()
@@ -221,6 +287,14 @@ class SqlAlchemyEvidenceRepository:
         except KeyError as exc:
             raise ValueError(f"Unsupported evidence source: {platform}/{content_type}") from exc
         return Table(spec.table, MetaData(), autoload_with=self.engine), spec
+
+    @staticmethod
+    def _fetched_column(table, spec):
+        if spec.fetched_column in table.c:
+            return table.c[spec.fetched_column]
+        if "add_ts" in table.c:
+            return table.c.add_ts
+        raise ValueError(f"Source table {spec.table} has no supported fetch timestamp column")
 
     @staticmethod
     def _plain_column(expression: str) -> str:
@@ -259,6 +333,11 @@ class SqlAlchemyEvidenceVerifier:
             for value in (contract.topic, *contract.topic_aliases)
             if str(value).strip()
         )
+        facets = tuple(
+            str(value).casefold()
+            for value in contract.facets
+            if str(value).strip()
+        )
         linked = 0
         duplicates = 0
         accepted = 0
@@ -269,6 +348,7 @@ class SqlAlchemyEvidenceVerifier:
                 for field in ("title", "content")
             ).casefold()
             is_relevant = any(anchor in haystack for anchor in anchors)
+            facet_matched = any(facet in haystack for facet in facets)
             source_url = str(source.get("source_url") or "").strip()
             rejection_reason = None
             if not source_url:
@@ -286,7 +366,9 @@ class SqlAlchemyEvidenceVerifier:
                     source_id=source["source_id"],
                     requested_keyword=source["source_keyword"],
                     fetched_at=_now_iso(),
-                    relevance_score=1.0 if is_accepted else 0.0,
+                    relevance_score=(
+                        1.0 if is_accepted and facet_matched else 0.75 if is_accepted else 0.0
+                    ),
                     accepted=is_accepted,
                     rejection_reason=rejection_reason,
                 ),

@@ -347,3 +347,6 @@ final_reports/
 
 # Superpowers worktrees
 .worktrees/
+
+# Structured crawl runtime state and redacted acceptance artifacts
+.bettafish/

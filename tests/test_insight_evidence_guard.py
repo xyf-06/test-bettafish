@@ -316,6 +316,34 @@ class TestInsightEvidenceGuard(unittest.TestCase):
 
         self.assertFalse(formatter.fallback_called)
 
+    def test_final_report_keeps_evidence_by_original_search_anchor(self):
+        agent = object.__new__(DeepSearchAgent)
+        agent.report_formatting_node = ReportFormattingNode(ExplodingLLM())
+        agent.state = State(
+            query="上海台风",
+            report_title="上海台风报告",
+            paragraphs=[
+                Paragraph(
+                    title="积水情况",
+                    research=Research(
+                        latest_summary="上海多区出现严重积水[S1]",
+                        search_history=[
+                            Search(
+                                query="上海台风",
+                                title="上海多区出现严重积水",
+                                content="上海多区出现严重积水",
+                            )
+                        ],
+                    ),
+                )
+            ],
+        )
+
+        report = agent._generate_final_report()
+
+        self.assertIn("上海多区出现严重积水[S1]", report)
+        self.assertIn("原始证据", report)
+
 
 if __name__ == "__main__":
     unittest.main()

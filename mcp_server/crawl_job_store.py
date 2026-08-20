@@ -31,7 +31,20 @@ _COUNT_FIELDS = frozenset(
         "retry_count",
     }
 )
-_TEXT_FIELDS = frozenset({"login_state", "error_code", "error_message", "heartbeat_at"})
+_TEXT_FIELDS = frozenset(
+    {
+        "login_state",
+        "error_code",
+        "error_message",
+        "heartbeat_at",
+        "fetch_state",
+        "fetch_source",
+        "response_class",
+        "probe_reason",
+        "last_successful_fetch_at",
+    }
+)
+_BOOLEAN_FIELDS = frozenset({"verification_required"})
 
 
 def _now_iso() -> str:
@@ -84,6 +97,12 @@ class CrawlJobStore:
                     platform TEXT NOT NULL,
                     state TEXT NOT NULL,
                     login_state TEXT NOT NULL DEFAULT 'unknown',
+                    fetch_state TEXT NOT NULL DEFAULT 'queued',
+                    fetch_source TEXT NOT NULL DEFAULT 'none',
+                    response_class TEXT,
+                    probe_reason TEXT,
+                    last_successful_fetch_at TEXT,
+                    verification_required INTEGER NOT NULL DEFAULT 0,
                     matched_count INTEGER NOT NULL DEFAULT 0,
                     fetched_count INTEGER NOT NULL DEFAULT 0,
                     persisted_count INTEGER NOT NULL DEFAULT 0,
@@ -145,6 +164,19 @@ class CrawlJobStore:
                 connection.execute(
                     "ALTER TABLE crawl_platform_runs ADD COLUMN retry_count INTEGER NOT NULL DEFAULT 0"
                 )
+            migrations = {
+                "fetch_state": "TEXT NOT NULL DEFAULT 'queued'",
+                "fetch_source": "TEXT NOT NULL DEFAULT 'none'",
+                "response_class": "TEXT",
+                "probe_reason": "TEXT",
+                "last_successful_fetch_at": "TEXT",
+                "verification_required": "INTEGER NOT NULL DEFAULT 0",
+            }
+            for column, definition in migrations.items():
+                if column not in platform_columns:
+                    connection.execute(
+                        f"ALTER TABLE crawl_platform_runs ADD COLUMN {column} {definition}"
+                    )
 
     def create_crawl(
         self,
@@ -254,13 +286,16 @@ class CrawlJobStore:
                 changes = {
                     key: value
                     for key, value in (payload or {}).items()
-                    if key in _COUNT_FIELDS or key in _TEXT_FIELDS or key == "state"
+                    if key in _COUNT_FIELDS
+                    or key in _TEXT_FIELDS
+                    or key in _BOOLEAN_FIELDS
+                    or key == "state"
                 }
                 self._apply_platform_changes(connection, crawl_id, platform, changes)
         return True
 
     def update_platform(self, crawl_id: str, platform: str, **changes: Any) -> Dict[str, Any]:
-        unknown = set(changes) - _COUNT_FIELDS - _TEXT_FIELDS - {"state"}
+        unknown = set(changes) - _COUNT_FIELDS - _TEXT_FIELDS - _BOOLEAN_FIELDS - {"state"}
         if unknown:
             raise ValueError(f"Unsupported platform fields: {sorted(unknown)}")
         with self._transaction() as connection:
@@ -290,6 +325,8 @@ class CrawlJobStore:
         for field, value in changes.items():
             if field in _COUNT_FIELDS:
                 value = max(0, int(value))
+            elif field in _BOOLEAN_FIELDS:
+                value = int(bool(value))
             assignments.append(f"{field} = ?")
             values.append(value)
         now = _now_iso()

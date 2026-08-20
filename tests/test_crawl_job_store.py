@@ -32,6 +32,30 @@ def test_create_crawl_persists_contract_and_independent_platform_rows(store, con
     assert snapshot["status"] == "queued"
     assert [row["platform"] for row in snapshot["platforms"]] == ["bili", "wb"]
     assert {row["state"] for row in snapshot["platforms"]} == {"queued"}
+    assert {row["fetch_state"] for row in snapshot["platforms"]} == {"queued"}
+    assert {row["fetch_source"] for row in snapshot["platforms"]} == {"none"}
+    assert {row["verification_required"] for row in snapshot["platforms"]} == {0}
+
+
+def test_platform_outcome_fields_are_persisted_without_changing_execution_state(store, contract):
+    store.create_crawl(contract, crawl_id="crawl-1")
+    store.update_platform(
+        "crawl-1",
+        "wb",
+        fetch_state="verification_required",
+        fetch_source="api",
+        response_class="PLATFORM_VERIFICATION_REQUIRED",
+        probe_reason="captcha response",
+        verification_required=True,
+    )
+
+    row = next(item for item in store.get_crawl("crawl-1")["platforms"] if item["platform"] == "wb")
+    assert row["state"] == "queued"
+    assert row["fetch_state"] == "verification_required"
+    assert row["fetch_source"] == "api"
+    assert row["response_class"] == "PLATFORM_VERIFICATION_REQUIRED"
+    assert row["probe_reason"] == "captcha response"
+    assert row["verification_required"] == 1
 
 
 def test_append_event_is_idempotent_and_rejects_out_of_order_sequence(store, contract):

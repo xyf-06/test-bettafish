@@ -14,6 +14,8 @@ from pathlib import Path
 from typing import List, Dict, Optional
 import json
 from loguru import logger
+from sqlalchemy import create_engine, text
+from sqlalchemy.engine import URL
 
 # 添加项目根目录到路径
 project_root = Path(__file__).parent.parent
@@ -23,6 +25,87 @@ try:
     import config
 except ImportError:
     raise ImportError("无法导入config.py配置文件")
+
+
+PLATFORM_EVIDENCE_TABLES = {
+    "wb": ("weibo_note", "weibo_note_comment", "note_id"),
+    "zhihu": ("zhihu_content", "zhihu_comment", "content_id"),
+    "bili": ("bilibili_video", "bilibili_video_comment", "video_id"),
+    "xhs": ("xhs_note", "xhs_note_comment", "note_id"),
+    "dy": ("douyin_aweme", "douyin_aweme_comment", "aweme_id"),
+    "ks": ("kuaishou_video", "kuaishou_video_comment", "video_id"),
+    "tieba": ("tieba_note", "tieba_comment", "note_id"),
+}
+
+
+def _hidden_subprocess_kwargs() -> Dict:
+    """Return subprocess options that prevent transient console windows on Windows."""
+    if os.name != "nt":
+        return {}
+
+    startupinfo = subprocess.STARTUPINFO()
+    startupinfo.dwFlags |= subprocess.STARTF_USESHOWWINDOW
+    startupinfo.wShowWindow = 0
+    return {
+        "creationflags": subprocess.CREATE_NO_WINDOW,
+        "startupinfo": startupinfo,
+    }
+
+
+def _terminate_process_tree(process: subprocess.Popen) -> None:
+    """Terminate a crawler process and every browser child it created."""
+    if os.name == "nt":
+        try:
+            subprocess.run(
+                ["taskkill", "/PID", str(process.pid), "/T", "/F"],
+                check=False,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                **_hidden_subprocess_kwargs(),
+            )
+            return
+        except OSError:
+            pass
+
+    try:
+        process.kill()
+    except OSError:
+        pass
+
+
+def _run_platform_process(cmd: List[str], *, cwd: Path, timeout: int,
+                          stdout, stderr, text: bool, **kwargs) -> subprocess.CompletedProcess:
+    """Run one MediaCrawler command and clean up all descendants on timeout."""
+    process = subprocess.Popen(
+        cmd,
+        cwd=cwd,
+        stdout=stdout,
+        stderr=stderr,
+        text=text,
+        **kwargs,
+    )
+    try:
+        returncode = process.wait(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        _terminate_process_tree(process)
+        raise
+    return subprocess.CompletedProcess(cmd, returncode)
+
+
+def _redact_command(cmd: List[str]) -> List[str]:
+    """Return a command copy safe for logs by hiding sensitive argument values."""
+    redacted = []
+    hide_next = False
+    for item in cmd:
+        if hide_next:
+            redacted.append("<redacted>")
+            hide_next = False
+            continue
+        redacted.append(str(item))
+        if item == "--cookies":
+            hide_next = True
+    return redacted
+
 
 class PlatformCrawler:
     """平台爬虫管理器"""
@@ -137,7 +220,8 @@ postgresql_db_config = {{
             return False
     
     def create_base_config(self, platform: str, keywords: List[str], 
-                          crawler_type: str = "search", max_notes: int = 50) -> bool:
+                          crawler_type: str = "search", max_notes: int = 50,
+                          headless: bool = True) -> bool:
         """
         创建MediaCrawler的基础配置
         
@@ -181,11 +265,11 @@ postgresql_db_config = {{
                 elif line.startswith('CRAWLER_MAX_NOTES_COUNT = '):
                     new_lines.append(f'CRAWLER_MAX_NOTES_COUNT = {max_notes}')
                 elif line.startswith('ENABLE_GET_COMMENTS = '):
-                    new_lines.append('ENABLE_GET_COMMENTS = True')
+                    new_lines.append(f'ENABLE_GET_COMMENTS = {self._get_enable_comments()}')
                 elif line.startswith('CRAWLER_MAX_COMMENTS_COUNT_SINGLENOTES = '):
-                    new_lines.append('CRAWLER_MAX_COMMENTS_COUNT_SINGLENOTES = 20')
+                    new_lines.append(f'CRAWLER_MAX_COMMENTS_COUNT_SINGLENOTES = {self._get_max_comments_count()}')
                 elif line.startswith('HEADLESS = '):
-                    new_lines.append('HEADLESS = True')  # 使用无头模式
+                    new_lines.append(f'HEADLESS = {bool(headless)}')
                 else:
                     new_lines.append(line)
             
@@ -199,9 +283,88 @@ postgresql_db_config = {{
         except Exception as e:
             logger.exception(f"创建基础配置失败: {e}")
             return False
+
+    def _get_cookie_for_platform(self, platform: str) -> str:
+        """Return a cookie string for non-interactive cookie login."""
+        platform_key = str(platform or "").strip().upper()
+        env_names = [
+            f"MINDSPIDER_{platform_key}_COOKIES",
+            f"MINDSPIDER_{platform_key}_COOKIE",
+            f"MINDSPIDER_COOKIES_{platform_key}",
+            f"MINDSPIDER_COOKIE_{platform_key}",
+            "MINDSPIDER_COOKIES",
+        ]
+        for env_name in env_names:
+            value = os.getenv(env_name)
+            if value and value.strip():
+                return value.strip()
+
+        mediacrawler_path = getattr(self, "mediacrawler_path", None)
+        if not mediacrawler_path:
+            return ""
+
+        try:
+            config_path = Path(mediacrawler_path) / "config" / "base_config.py"
+            content = config_path.read_text(encoding="utf-8")
+            for line in content.splitlines():
+                stripped = line.strip()
+                if not stripped.startswith("COOKIES = "):
+                    continue
+                raw_value = stripped.split("=", 1)[1].split("#", 1)[0].strip()
+                if len(raw_value) >= 2 and raw_value[0] in {'"', "'"} and raw_value[-1] == raw_value[0]:
+                    raw_value = raw_value[1:-1]
+                if raw_value.strip():
+                    return raw_value.strip()
+        except Exception:
+            return ""
+
+        return ""
+
+    def _cookie_login_required_result(self, platform: str) -> Dict:
+        return {
+            "success": False,
+            "error": (
+                f"Cookie login requested for {platform}, but no cookie was found. "
+                f"Run `python main.py --login {platform} --login-type qrcode` first, "
+                f"or set MINDSPIDER_{str(platform).upper()}_COOKIES."
+            ),
+            "platform": platform,
+            "login_required": True,
+        }
+
+    def _get_platform_log_path(self, platform: str) -> Path:
+        """Return a per-platform child-process log path."""
+        log_dir = os.getenv("MINDSPIDER_PLATFORM_LOG_DIR")
+        if log_dir:
+            platform_log_dir = Path(log_dir)
+        else:
+            platform_log_dir = Path(__file__).parent / "logs"
+        try:
+            platform_log_dir.mkdir(parents=True, exist_ok=True)
+        except OSError:
+            platform_log_dir = Path(tempfile.gettempdir()) / "mindspider_platform_logs"
+            platform_log_dir.mkdir(parents=True, exist_ok=True)
+
+        safe_platform = "".join(
+            ch if ch.isalnum() or ch in {"-", "_"} else "_" for ch in str(platform or "unknown")
+        )
+        timestamp = datetime.now().strftime("%Y%m%d_%H%M%S_%f")
+        return platform_log_dir / f"mindspider_{safe_platform}_{timestamp}.log"
+
+    def _get_temp_platform_log_path(self, platform: str) -> Path:
+        """Return a guaranteed temp-dir platform log path."""
+        platform_log_dir = Path(tempfile.gettempdir()) / "mindspider_platform_logs"
+        platform_log_dir.mkdir(parents=True, exist_ok=True)
+        safe_platform = "".join(
+            ch if ch.isalnum() or ch in {"-", "_"} else "_" for ch in str(platform or "unknown")
+        )
+        timestamp = datetime.now().strftime("%Y%m%d_%H%M%S_%f")
+        return platform_log_dir / f"mindspider_{safe_platform}_{timestamp}.log"
     
     def run_crawler(self, platform: str, keywords: List[str], 
-                   login_type: str = "qrcode", max_notes: int = 50) -> Dict:
+                   login_type: str = "qrcode", max_notes: int = 50,
+                   interactive_login: bool = False,
+                   allow_interactive_login: bool = False) -> Dict:
         """
         运行爬虫
         
@@ -225,14 +388,38 @@ postgresql_db_config = {{
         logger.info(start_message)
         
         start_time = datetime.now()
+        platform_log_path = self._get_platform_log_path(platform)
         
         try:
+            cookie_value = ""
+            normalized_login_type = str(login_type).strip().lower()
+            if normalized_login_type in {"qrcode", "phone"} and allow_interactive_login:
+                interactive_login = True
+
+            if normalized_login_type == "cookie":
+                cookie_value = self._get_cookie_for_platform(platform)
+                if not cookie_value:
+                    if allow_interactive_login:
+                        logger.info(
+                            f"{platform} explicit cookie string is not configured; "
+                            "launching qrcode/profile login so cached browser profile can be reused."
+                        )
+                        login_type = "qrcode"
+                        interactive_login = True
+                    else:
+                        result = self._cookie_login_required_result(platform)
+                        self.crawl_stats[platform] = result
+                        logger.error(result["error"])
+                        return result
+
             # 配置数据库
             if not self.configure_mediacrawler_db():
                 return {"success": False, "error": "数据库配置失败"}
             
             # 创建基础配置
-            if not self.create_base_config(platform, keywords, "search", max_notes):
+            if not self.create_base_config(
+                platform, keywords, "search", max_notes, headless=not interactive_login
+            ):
                 return {"success": False, "error": "基础配置创建失败"}
             
             # 判断数据库类型，确定 save_data_option
@@ -248,20 +435,70 @@ postgresql_db_config = {{
                 "--type", "search",
                 "--save_data_option", save_data_option
             ]
+            if cookie_value:
+                cmd.extend(["--cookies", cookie_value])
             
-            logger.info(f"执行命令: {' '.join(cmd)}")
+            redacted_command = " ".join(_redact_command(cmd))
+            logger.info(f"执行命令: {redacted_command}")
             
             # 切换到MediaCrawler目录并执行
-            result = subprocess.run(
-                cmd,
-                cwd=self.mediacrawler_path,
-                timeout=3600  # 60分钟超时
-            )
+            try:
+                platform_log = open(platform_log_path, "w", encoding="utf-8")
+            except OSError:
+                platform_log_path = self._get_temp_platform_log_path(platform)
+                platform_log = open(platform_log_path, "w", encoding="utf-8")
+
+            with platform_log:
+                platform_log.write(f"command: {redacted_command}\n")
+                platform_log.flush()
+                child_env = os.environ.copy()
+                child_env["MINDSPIDER_ALLOW_INTERACTIVE_LOGIN"] = (
+                    "true" if allow_interactive_login else "false"
+                )
+                result = _run_platform_process(
+                    cmd,
+                    cwd=self.mediacrawler_path,
+                    timeout=self._get_platform_timeout_sec(),
+                    stdout=platform_log,
+                    stderr=subprocess.STDOUT,
+                    text=True,
+                    env=child_env,
+                    **_hidden_subprocess_kwargs(),
+                )
             
             end_time = datetime.now()
             duration = (end_time - start_time).total_seconds()
+            evidence_counts = {"notes_count": 0, "comments_count": 0}
+            historical_counts = {"notes_count": 0, "comments_count": 0}
+            evidence_count_error = None
+            historical_count_error = None
+            if result.returncode == 0:
+                try:
+                    evidence_counts = self._count_crawl_evidence(
+                        platform,
+                        keywords,
+                        start_time,
+                        end_time,
+                    )
+                except Exception as exc:
+                    evidence_count_error = str(exc)
+                    logger.exception(f"{platform} 数据库证据计数失败: {exc}")
             
             # 创建统计信息
+            try:
+                historical_counts = self._count_historical_evidence(platform, keywords)
+            except Exception as exc:
+                historical_count_error = str(exc)
+                logger.exception(f"{platform} historical evidence count failed: {exc}")
+
+            historical_hits = {
+                "notes_count": historical_counts["notes_count"],
+                "comments_count": historical_counts["comments_count"],
+                "total": historical_counts["notes_count"] + historical_counts["comments_count"],
+            }
+            if historical_count_error:
+                historical_hits["error"] = historical_count_error
+
             crawl_stats = {
                 "platform": platform,
                 "keywords_count": len(keywords),
@@ -269,28 +506,227 @@ postgresql_db_config = {{
                 "start_time": start_time.isoformat(),
                 "end_time": end_time.isoformat(),
                 "return_code": result.returncode,
-                "success": result.returncode == 0,
-                "notes_count": 0,
-                "comments_count": 0,
-                "errors_count": 0
+                "success": result.returncode == 0 and evidence_count_error is None,
+                "notes_count": evidence_counts["notes_count"],
+                "comments_count": evidence_counts["comments_count"],
+                "evidence_available": (
+                    evidence_counts["notes_count"] + evidence_counts["comments_count"]
+                ) > 0,
+                "historical_hits": historical_hits,
+                "errors_count": 1 if evidence_count_error else 0,
+                "log_path": str(platform_log_path)
             }
+            if evidence_count_error:
+                crawl_stats["error"] = f"数据库证据计数失败: {evidence_count_error}"
             
             # 保存统计信息
+            if historical_count_error:
+                crawl_stats["historical_count_error"] = historical_count_error
+
             self.crawl_stats[platform] = crawl_stats
             
-            if result.returncode == 0:
-                logger.info(f"✅ {platform} 爬取完成，耗时: {duration:.1f}秒")
+            if crawl_stats["success"]:
+                logger.info(
+                    f"✅ {platform} 爬取完成，耗时: {duration:.1f}秒，"
+                    f"数据库核验内容 {crawl_stats['notes_count']} 条、"
+                    f"评论 {crawl_stats['comments_count']} 条"
+                )
             else:
-                logger.error(f"❌ {platform} 爬取失败，返回码: {result.returncode}")
+                logger.error(
+                    f"❌ {platform} 爬取失败，返回码: {result.returncode}，"
+                    f"错误: {crawl_stats.get('error', '子进程失败')}"
+                )
             
             return crawl_stats
             
         except subprocess.TimeoutExpired:
             logger.exception(f"❌ {platform} 爬取超时")
-            return {"success": False, "error": "爬取超时", "platform": platform}
+            return {"success": False, "error": "爬取超时", "platform": platform, "log_path": str(platform_log_path)}
         except Exception as e:
             logger.exception(f"❌ {platform} 爬取异常: {e}")
-            return {"success": False, "error": str(e), "platform": platform}
+            return {"success": False, "error": str(e), "platform": platform, "log_path": str(platform_log_path)}
+
+    def run_interactive_login(self, platform: str, login_type: str = "qrcode") -> Dict:
+        """Run a visible login flow and persist MediaCrawler browser state."""
+        login_type = str(login_type or "").strip().lower()
+        if login_type == "cookie":
+            return {
+                "success": False,
+                "error": "Interactive login must use qrcode or phone; cookie mode is for non-interactive crawls.",
+                "platform": platform,
+                "login_required": True,
+            }
+        if login_type not in {"qrcode", "phone"}:
+            return {
+                "success": False,
+                "error": "Unsupported interactive login type. Use qrcode or phone.",
+                "platform": platform,
+                "login_required": True,
+            }
+
+        return self.run_crawler(
+            platform,
+            [f"{platform} login check"],
+            login_type=login_type,
+            max_notes=1,
+            interactive_login=True,
+            allow_interactive_login=True,
+        )
+
+    def _get_platform_timeout_sec(self) -> int:
+        try:
+            value = int(os.getenv("MINDSPIDER_PLATFORM_TIMEOUT_SEC", "3600"))
+        except (TypeError, ValueError):
+            return 3600
+        return max(30, value)
+
+    def _get_enable_comments(self) -> bool:
+        value = os.getenv("MINDSPIDER_ENABLE_GET_COMMENTS")
+        if value is None:
+            return True
+        normalized = value.strip().lower()
+        if normalized in {"1", "true", "yes", "on"}:
+            return True
+        if normalized in {"0", "false", "no", "off"}:
+            return False
+        return True
+
+    def _get_max_comments_count(self) -> int:
+        try:
+            value = int(os.getenv("MINDSPIDER_MAX_COMMENTS_COUNT_SINGLENOTES", "20"))
+        except (TypeError, ValueError):
+            return 20
+        return max(0, value)
+
+    def _create_evidence_engine(self):
+        dialect = (config.settings.DB_DIALECT or "mysql").lower()
+        if dialect in {"postgresql", "postgres"}:
+            drivername = "postgresql+psycopg"
+            query = {}
+        else:
+            drivername = "mysql+pymysql"
+            query = {"charset": config.settings.DB_CHARSET}
+        url = URL.create(
+            drivername,
+            username=config.settings.DB_USER,
+            password=config.settings.DB_PASSWORD,
+            host=config.settings.DB_HOST,
+            port=int(config.settings.DB_PORT),
+            database=config.settings.DB_NAME,
+            query=query,
+        )
+        return create_engine(url, future=True, pool_pre_ping=True)
+
+    def _count_crawl_evidence(
+        self,
+        platform: str,
+        keywords: List[str],
+        started_at: datetime,
+        finished_at: datetime,
+    ) -> Dict[str, int]:
+        """Count database evidence written or refreshed by one platform run."""
+        table_config = PLATFORM_EVIDENCE_TABLES.get(platform)
+        normalized_keywords = list(dict.fromkeys(
+            str(keyword).strip() for keyword in keywords if str(keyword).strip()
+        ))
+        if table_config is None or not normalized_keywords:
+            return {"notes_count": 0, "comments_count": 0}
+
+        parent_table, comment_table, parent_id = table_config
+        quote = '"' if (config.settings.DB_DIALECT or "").lower() in {
+            "postgresql", "postgres"
+        } else "`"
+
+        def identifier(value: str) -> str:
+            return f"{quote}{value}{quote}"
+
+        keyword_names = [f"keyword_{index}" for index in range(len(normalized_keywords))]
+        keyword_params = {
+            name: keyword for name, keyword in zip(keyword_names, normalized_keywords)
+        }
+        keyword_clause = ", ".join(f":{name}" for name in keyword_names)
+        params = {
+            **keyword_params,
+            "window_start": int(started_at.timestamp() * 1000),
+            "window_end": int(finished_at.timestamp() * 1000),
+        }
+        parent_query = text(
+            f"SELECT COUNT(*) FROM {identifier(parent_table)} AS p "
+            f"WHERE p.{identifier('last_modify_ts')} >= :window_start "
+            f"AND p.{identifier('last_modify_ts')} <= :window_end "
+            f"AND p.{identifier('source_keyword')} IN ({keyword_clause})"
+        )
+        comment_query = text(
+            f"SELECT COUNT(*) FROM {identifier(comment_table)} AS c "
+            f"INNER JOIN {identifier(parent_table)} AS p "
+            f"ON c.{identifier(parent_id)} = p.{identifier(parent_id)} "
+            f"WHERE p.{identifier('last_modify_ts')} >= :window_start "
+            f"AND p.{identifier('last_modify_ts')} <= :window_end "
+            f"AND p.{identifier('source_keyword')} IN ({keyword_clause}) "
+            f"AND c.{identifier('last_modify_ts')} >= :window_start "
+            f"AND c.{identifier('last_modify_ts')} <= :window_end"
+        )
+
+        engine = self._create_evidence_engine()
+        try:
+            with engine.connect() as connection:
+                notes_count = int(connection.execute(parent_query, params).scalar_one())
+                comments_count = int(connection.execute(comment_query, params).scalar_one())
+        finally:
+            engine.dispose()
+        return {
+            "notes_count": notes_count,
+            "comments_count": comments_count,
+        }
+
+    def _count_historical_evidence(
+        self,
+        platform: str,
+        keywords: List[str],
+    ) -> Dict[str, int]:
+        """Count all historical database evidence for keywords as diagnostics only."""
+        table_config = PLATFORM_EVIDENCE_TABLES.get(platform)
+        normalized_keywords = list(dict.fromkeys(
+            str(keyword).strip() for keyword in keywords if str(keyword).strip()
+        ))
+        if table_config is None or not normalized_keywords:
+            return {"notes_count": 0, "comments_count": 0}
+
+        parent_table, comment_table, parent_id = table_config
+        quote = '"' if (config.settings.DB_DIALECT or "").lower() in {
+            "postgresql", "postgres"
+        } else "`"
+
+        def identifier(value: str) -> str:
+            return f"{quote}{value}{quote}"
+
+        keyword_names = [f"keyword_{index}" for index in range(len(normalized_keywords))]
+        keyword_params = {
+            name: keyword for name, keyword in zip(keyword_names, normalized_keywords)
+        }
+        keyword_clause = ", ".join(f":{name}" for name in keyword_names)
+        parent_query = text(
+            f"SELECT COUNT(*) FROM {identifier(parent_table)} AS p "
+            f"WHERE p.{identifier('source_keyword')} IN ({keyword_clause})"
+        )
+        comment_query = text(
+            f"SELECT COUNT(*) FROM {identifier(comment_table)} AS c "
+            f"INNER JOIN {identifier(parent_table)} AS p "
+            f"ON c.{identifier(parent_id)} = p.{identifier(parent_id)} "
+            f"WHERE p.{identifier('source_keyword')} IN ({keyword_clause})"
+        )
+
+        engine = self._create_evidence_engine()
+        try:
+            with engine.connect() as connection:
+                notes_count = int(connection.execute(parent_query, keyword_params).scalar_one())
+                comments_count = int(connection.execute(comment_query, keyword_params).scalar_one())
+        finally:
+            engine.dispose()
+        return {
+            "notes_count": notes_count,
+            "comments_count": comments_count,
+        }
     
     def _parse_crawl_output(self, output_lines: List[str], error_lines: List[str]) -> Dict:
         """解析爬取输出，提取统计信息"""
@@ -331,7 +767,8 @@ postgresql_db_config = {{
         return stats
     
     def run_multi_platform_crawl_by_keywords(self, keywords: List[str], platforms: List[str],
-                                            login_type: str = "qrcode", max_notes_per_keyword: int = 50) -> Dict:
+                                            login_type: str = "qrcode", max_notes_per_keyword: int = 50,
+                                            allow_interactive_login: bool = False) -> Dict:
         """
         基于关键词的多平台爬取 - 每个关键词在所有平台上都进行爬取
         
@@ -361,6 +798,11 @@ postgresql_db_config = {{
             "failed_tasks": 0,
             "total_notes": 0,
             "total_comments": 0,
+            "historical_hits": {
+                "total_notes": 0,
+                "total_comments": 0,
+                "platform_summary": {}
+            },
             "keyword_results": {},
             "platform_summary": {}
         }
@@ -381,7 +823,38 @@ postgresql_db_config = {{
             
             try:
                 # 一次性传递所有关键词给平台
-                result = self.run_crawler(platform, keywords, login_type, max_notes_per_keyword)
+                result = self.run_crawler(
+                    platform,
+                    keywords,
+                    login_type,
+                    max_notes_per_keyword,
+                    allow_interactive_login=allow_interactive_login,
+                )
+                platform_summary = total_stats["platform_summary"][platform]
+                for field in ("start_time", "end_time", "evidence_available"):
+                    if field in result:
+                        platform_summary[field] = result[field]
+                historical_hits = result.get("historical_hits") or {}
+                historical_notes = int(historical_hits.get("notes_count", 0) or 0)
+                historical_comments = int(historical_hits.get("comments_count", 0) or 0)
+                platform_historical_hits = {
+                    "notes_count": historical_notes,
+                    "comments_count": historical_comments,
+                    "total": int(
+                        historical_hits.get(
+                            "total",
+                            historical_notes + historical_comments,
+                        ) or 0
+                    ),
+                }
+                if historical_hits.get("error"):
+                    platform_historical_hits["error"] = historical_hits["error"]
+                platform_summary["historical_hits"] = platform_historical_hits
+                total_stats["historical_hits"]["total_notes"] += historical_notes
+                total_stats["historical_hits"]["total_comments"] += historical_comments
+                total_stats["historical_hits"]["platform_summary"][platform] = (
+                    platform_historical_hits
+                )
                 
                 if result.get("success"):
                     total_stats["successful_tasks"] += len(keywords)

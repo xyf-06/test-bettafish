@@ -27,7 +27,7 @@ import os
 import json
 from loguru import logger
 import asyncio
-from typing import List, Dict, Any, Optional
+from typing import List, Dict, Any, Optional, Sequence
 try:
     from typing import Literal
 except ImportError:
@@ -61,6 +61,64 @@ class DBResponse:
     results: List[QueryResult] = field(default_factory=list)
     results_count: int = 0
     error_message: Optional[str] = None
+
+
+# Explicit, trusted mappings for realtime parent/comment joins. User input may
+# choose a platform, but can never influence table or column identifiers.
+REALTIME_TABLES = {
+    "wb": {
+        "result_platform": "weibo",
+        "parent": "weibo_note", "comment": "weibo_note_comment",
+        "parent_id": "note_id", "comment_parent_id": "note_id",
+        "topic_fields": ("content", "source_keyword"), "content_type": "note",
+        "url": "note_url", "publish": "create_date_time",
+        "comment_publish": "create_date_time",
+    },
+    "zhihu": {
+        "result_platform": "zhihu",
+        "parent": "zhihu_content", "comment": "zhihu_comment",
+        "parent_id": "content_id", "comment_parent_id": "content_id",
+        "topic_fields": ("title", "desc", "content_text", "source_keyword"),
+        "content_type": "content", "url": "content_url", "publish": "created_time",
+        "comment_publish": "publish_time",
+    },
+    "bili": {
+        "result_platform": "bilibili",
+        "parent": "bilibili_video", "comment": "bilibili_video_comment",
+        "parent_id": "video_id", "comment_parent_id": "video_id",
+        "topic_fields": ("title", "desc", "source_keyword"), "content_type": "video",
+        "url": "video_url", "publish": "create_time", "comment_publish": "create_time",
+    },
+    "xhs": {
+        "result_platform": "xhs",
+        "parent": "xhs_note", "comment": "xhs_note_comment",
+        "parent_id": "note_id", "comment_parent_id": "note_id",
+        "topic_fields": ("title", "desc", "tag_list", "source_keyword"),
+        "content_type": "note", "url": "note_url", "publish": "time",
+        "comment_publish": "create_time",
+    },
+    "dy": {
+        "result_platform": "douyin",
+        "parent": "douyin_aweme", "comment": "douyin_aweme_comment",
+        "parent_id": "aweme_id", "comment_parent_id": "aweme_id",
+        "topic_fields": ("title", "desc", "source_keyword"), "content_type": "video",
+        "url": "aweme_url", "publish": "create_time", "comment_publish": "create_time",
+    },
+    "kuaishou": {
+        "result_platform": "kuaishou",
+        "parent": "kuaishou_video", "comment": "kuaishou_video_comment",
+        "parent_id": "video_id", "comment_parent_id": "video_id",
+        "topic_fields": ("title", "desc", "source_keyword"), "content_type": "video",
+        "url": "video_url", "publish": "create_time", "comment_publish": "create_time",
+    },
+    "tieba": {
+        "result_platform": "tieba",
+        "parent": "tieba_note", "comment": "tieba_comment",
+        "parent_id": "note_id", "comment_parent_id": "note_id",
+        "topic_fields": ("title", "desc", "source_keyword"), "content_type": "note",
+        "url": "note_url", "publish": "publish_time", "comment_publish": "publish_time",
+    },
+}
 
 # --- 2. 核心客户端与专用工具集 ---
 
@@ -187,7 +245,8 @@ class MediaCrawlerDB:
         for table, formula in hotness_formulas.items():
             time_filter_sql, time_filter_param = "", None
             if table == 'weibo_note': time_filter_sql, time_filter_param = "`create_date_time` >= %s", start_time.strftime('%Y-%m-%d %H:%M:%S')
-            elif table in ['kuaishou_video', 'xhs_note', 'douyin_aweme']: time_col = 'time' if table == 'xhs_note' else 'create_time'; time_filter_sql, time_filter_param = f"`{time_col}` >= %s", str(int(start_time.timestamp() * 1000))
+            elif table in ['kuaishou_video', 'xhs_note']: time_col = 'time' if table == 'xhs_note' else 'create_time'; time_filter_sql, time_filter_param = f"`{time_col}` >= %s", str(int(start_time.timestamp() * 1000))
+            elif table == 'douyin_aweme': time_filter_sql, time_filter_param = "`create_time` >= %s", str(int(start_time.timestamp()))
             elif table == 'zhihu_content': time_filter_sql, time_filter_param = "CAST(`created_time` AS UNSIGNED) >= %s", str(int(start_time.timestamp()))
             else: time_filter_sql, time_filter_param = "`create_time` >= %s", str(int(start_time.timestamp()))
 
@@ -281,7 +340,7 @@ class MediaCrawlerDB:
         
         search_term, all_results = f"%{topic}%", []
         search_configs = {
-            'bilibili_video': {'fields': ['title', 'desc', 'source_keyword'], 'type': 'video', 'time_col': 'create_time', 'time_type': 'sec'}, 'douyin_aweme': {'fields': ['title', 'desc', 'source_keyword'], 'type': 'video', 'time_col': 'create_time', 'time_type': 'ms'},
+            'bilibili_video': {'fields': ['title', 'desc', 'source_keyword'], 'type': 'video', 'time_col': 'create_time', 'time_type': 'sec'}, 'douyin_aweme': {'fields': ['title', 'desc', 'source_keyword'], 'type': 'video', 'time_col': 'create_time', 'time_type': 'sec'},
             'kuaishou_video': {'fields': ['title', 'desc', 'source_keyword'], 'type': 'video', 'time_col': 'create_time', 'time_type': 'ms'}, 'weibo_note': {'fields': ['content', 'source_keyword'], 'type': 'note', 'time_col': 'create_date_time', 'time_type': 'str'},
             'xhs_note': {'fields': ['title', 'desc', 'tag_list', 'source_keyword'], 'type': 'note', 'time_col': 'time', 'time_type': 'ms'}, 'zhihu_content': {'fields': ['title', 'desc', 'content_text', 'source_keyword'], 'type': 'content', 'time_col': 'created_time', 'time_type': 'sec_str'},
             'tieba_note': {'fields': ['title', 'desc', 'source_keyword'], 'type': 'note', 'time_col': 'publish_time', 'time_type': 'str'}, 'daily_news': {'fields': ['title'], 'type': 'news', 'time_col': 'crawl_date', 'time_type': 'date_str'},
@@ -289,13 +348,42 @@ class MediaCrawlerDB:
 
         for table, config in search_configs.items():
             param_dict = {}
-            where_clauses = []
+            topic_clauses = []
             for idx, field in enumerate(config['fields']):
                 pname = f"term_{idx}"
-                where_clauses.append(f'{self._wrap_query_field_with_dialect(field)} LIKE :{pname}')
+                topic_clauses.append(f'{self._wrap_query_field_with_dialect(field)} LIKE :{pname}')
                 param_dict[pname] = search_term
+            time_col = config.get('time_col')
+            time_type = config.get('time_type')
+            time_clauses = []
+            if time_col:
+                start_key = "start_time"
+                end_key = "end_time"
+                if time_type == 'sec':
+                    param_dict[start_key] = int(start_dt.timestamp())
+                    param_dict[end_key] = int(end_dt.timestamp())
+                    time_expr = self._wrap_query_field_with_dialect(time_col)
+                elif time_type == 'ms':
+                    param_dict[start_key] = int(start_dt.timestamp() * 1000)
+                    param_dict[end_key] = int(end_dt.timestamp() * 1000)
+                    time_expr = self._wrap_query_field_with_dialect(time_col)
+                elif time_type in ['str', 'date_str']:
+                    param_dict[start_key] = start_dt.strftime('%Y-%m-%d')
+                    param_dict[end_key] = end_dt.strftime('%Y-%m-%d')
+                    time_expr = self._wrap_query_field_with_dialect(time_col)
+                else:
+                    param_dict[start_key] = str(int(start_dt.timestamp()))
+                    param_dict[end_key] = str(int(end_dt.timestamp()))
+                    if table == 'zhihu_content':
+                        time_expr = f"CAST({self._wrap_query_field_with_dialect(time_col)} AS UNSIGNED)"
+                    else:
+                        time_expr = self._wrap_query_field_with_dialect(time_col)
+                time_clauses.append(f"{time_expr} >= :{start_key}")
+                time_clauses.append(f"{time_expr} < :{end_key}")
             param_dict['limit'] = limit_per_table
-            where_clause = ' OR '.join(where_clauses)
+            where_clause = f"({' OR '.join(topic_clauses)})"
+            if time_clauses:
+                where_clause += f" AND {' AND '.join(time_clauses)}"
             query = f'SELECT * FROM {self._wrap_query_field_with_dialect(table)} WHERE {where_clause} ORDER BY id DESC LIMIT :limit'
             raw_results = self._execute_query(query, param_dict)
             for row in raw_results:
@@ -312,6 +400,309 @@ class MediaCrawlerDB:
                     source_table=table
                 ))
         return DBResponse("search_topic_by_date", params_for_log, results=all_results, results_count=len(all_results))
+
+    @staticmethod
+    def _parse_realtime_timestamp(value: Any) -> Optional[float]:
+        """Parse an ISO crawl timestamp into epoch seconds."""
+        if not value:
+            return None
+        if isinstance(value, datetime):
+            return value.timestamp()
+        try:
+            parsed = datetime.fromisoformat(str(value).strip().replace("Z", "+00:00"))
+        except (TypeError, ValueError):
+            return None
+        return parsed.timestamp()
+
+    @staticmethod
+    def _normalize_realtime_keywords(keywords: Sequence[str]) -> List[str]:
+        if isinstance(keywords, str):
+            keywords = [keywords]
+        return list(dict.fromkeys(
+            str(keyword).strip() for keyword in (keywords or []) if str(keyword).strip()
+        ))
+
+    def search_topic_realtime(
+        self,
+        topic: str,
+        crawl_started_at: str,
+        crawl_finished_at: str,
+        crawl_keywords: Sequence[str],
+        platforms: Sequence[str],
+        limit_per_table: int = 100,
+        publication_start_date: Optional[str] = None,
+        publication_end_date: Optional[str] = None,
+        platform_windows: Optional[Dict[str, Dict[str, str]]] = None,
+    ) -> DBResponse:
+        """Return evidence inserted/updated during one MindSpider run.
+
+        Parent content is selected first. Comments are then constrained by the
+        selected parent IDs, so comment text does not need to repeat the topic.
+        """
+        params_for_log = {
+            "topic": topic,
+            "crawl_started_at": crawl_started_at,
+            "crawl_finished_at": crawl_finished_at,
+            "crawl_keywords": list(crawl_keywords or []),
+            "platforms": list(platforms or []),
+            "limit_per_table": limit_per_table,
+            "publication_start_date": publication_start_date,
+            "publication_end_date": publication_end_date,
+            "platform_windows": platform_windows or {},
+        }
+        start_ts = self._parse_realtime_timestamp(crawl_started_at)
+        end_ts = self._parse_realtime_timestamp(crawl_finished_at)
+        keywords = self._normalize_realtime_keywords(crawl_keywords)
+        if start_ts is None or end_ts is None or end_ts < start_ts or not topic:
+            return DBResponse("search_topic_realtime", params_for_log, error_message="invalid realtime query metadata")
+
+        results: List[QueryResult] = []
+        realtime_errors: List[str] = []
+        parent_maps: Dict[str, Dict[str, Dict[str, Any]]] = {}
+        selected_platforms = list(dict.fromkeys(str(platform).strip() for platform in (platforms or [])))
+        for platform in selected_platforms:
+            config = REALTIME_TABLES.get(platform)
+            if not config:
+                logger.warning(f"Realtime query skipped unknown platform: {platform}")
+                continue
+            if platform_windows and platform in platform_windows:
+                platform_window = platform_windows[platform] or {}
+                platform_start_ts = self._parse_realtime_timestamp(
+                    platform_window.get("crawl_started_at")
+                )
+                platform_end_ts = self._parse_realtime_timestamp(
+                    platform_window.get("crawl_finished_at")
+                )
+                if (
+                    platform_start_ts is None
+                    or platform_end_ts is None
+                    or platform_end_ts < platform_start_ts
+                ):
+                    realtime_errors.append(f"{platform} invalid platform window")
+                    continue
+            else:
+                platform_start_ts = start_ts
+                platform_end_ts = end_ts
+            parent_table = config["parent"]
+            try:
+                columns = set(self._get_table_columns(parent_table))
+                realtime_fields = {"last_modify_ts", "source_keyword"} & columns
+                if realtime_fields != {"last_modify_ts", "source_keyword"}:
+                    logger.warning(
+                        f"Realtime query skipped {parent_table}: both last_modify_ts and source_keyword are required"
+                    )
+                    continue
+                topic_fields = [field for field in config["topic_fields"] if field in columns]
+                content_fields = [field for field in topic_fields if field != "source_keyword"]
+                if not topic_fields:
+                    logger.warning(f"Realtime query skipped {parent_table}: no topic fields")
+                    continue
+                topic_params: Dict[str, Any] = {"topic": f"%{topic}%", "limit": max(1, int(limit_per_table))}
+                topic_clauses: List[str] = []
+                if content_fields:
+                    topic_clauses.extend(f"`{field}` LIKE :topic" for field in content_fields)
+                meta_clauses: List[str] = []
+                if "last_modify_ts" in realtime_fields:
+                    topic_params.update({
+                        "window_start": int(platform_start_ts * 1000),
+                        "window_end": int(platform_end_ts * 1000),
+                    })
+                    meta_clauses.append("(`last_modify_ts` >= :window_start AND `last_modify_ts` <= :window_end)")
+                if "source_keyword" in realtime_fields and keywords:
+                    keyword_names = []
+                    for index, keyword in enumerate(keywords):
+                        name = f"crawl_keyword_{index}"
+                        keyword_names.append(f":{name}")
+                        topic_params[name] = keyword
+                    exact_keyword_clause = f"`source_keyword` IN ({', '.join(keyword_names)})"
+                    meta_clauses.append(exact_keyword_clause)
+                    topic_clauses.append(exact_keyword_clause)
+                if not keywords:
+                    logger.warning(f"Realtime query skipped {parent_table}: no crawl keywords")
+                    continue
+                if publication_start_date or publication_end_date:
+                    publish_field = config["publish"]
+                    if publish_field not in columns:
+                        logger.warning(
+                            f"Realtime query skipped {parent_table}: publication field {publish_field} is unavailable"
+                        )
+                        continue
+                    try:
+                        publication_start = (
+                            datetime.strptime(str(publication_start_date), "%Y-%m-%d")
+                            if publication_start_date
+                            else None
+                        )
+                        publication_end = (
+                            datetime.strptime(str(publication_end_date), "%Y-%m-%d")
+                            + timedelta(days=1)
+                            if publication_end_date
+                            else None
+                        )
+                    except ValueError:
+                        return DBResponse(
+                            "search_topic_realtime",
+                            params_for_log,
+                            error_message="publication date format must be YYYY-MM-DD",
+                        )
+                    publication_type = {
+                        "wb": "date",
+                        "tieba": "date",
+                        "zhihu": "sec",
+                        "bili": "sec",
+                        "xhs": "ms",
+                        "dy": "sec",
+                        "kuaishou": "ms",
+                    }.get(platform, "date")
+
+                    def serialize_publication(value: datetime) -> Any:
+                        if publication_type == "sec":
+                            return int(value.timestamp())
+                        if publication_type == "ms":
+                            return int(value.timestamp() * 1000)
+                        return value.strftime("%Y-%m-%d")
+
+                    if publication_start is not None:
+                        topic_params["publication_start"] = serialize_publication(
+                            publication_start
+                        )
+                        meta_clauses.append(
+                            f"`{publish_field}` >= :publication_start"
+                        )
+                    if publication_end is not None:
+                        topic_params["publication_end"] = serialize_publication(
+                            publication_end
+                        )
+                        meta_clauses.append(f"`{publish_field}` < :publication_end")
+                if not topic_clauses:
+                    logger.warning(f"Realtime query skipped {parent_table}: no usable topic fields")
+                    continue
+                where_clause = f"({' AND '.join(meta_clauses)}) AND ({' OR '.join(topic_clauses)})"
+                order_field = "last_modify_ts"
+                query = (
+                    f"SELECT * FROM `{parent_table}` WHERE {where_clause} "
+                    f"ORDER BY `{order_field}` DESC, `id` DESC LIMIT :limit"
+                )
+                parents = self._execute_query(query, topic_params)
+            except Exception as exc:
+                logger.warning(f"Realtime parent query failed for {platform}: {exc}")
+                realtime_errors.append(f"{platform} parent: {exc}")
+                continue
+
+            parent_by_id: Dict[str, Dict[str, Any]] = {}
+            for row in parents:
+                publish_time = self._to_datetime(row.get(config["publish"]))
+                if (publication_start_date or publication_end_date) and publish_time is None:
+                    logger.warning(
+                        f"Realtime query skipped parent without publication time: "
+                        f"platform={platform}, table={parent_table}, id={row.get(config['parent_id'])}"
+                    )
+                    continue
+                parent_id = row.get(config["parent_id"])
+                if parent_id is None:
+                    continue
+                parent_id_key = str(parent_id)
+                parent_by_id[parent_id_key] = row
+                title = str(row.get("title") or "").strip()
+                body = str(
+                    row.get("content_text")
+                    or row.get("desc")
+                    or row.get("content")
+                    or ""
+                ).strip()
+                if title and body and title != body:
+                    content = f"{title}\n{body}"
+                else:
+                    content = title or body
+                results.append(QueryResult(
+                    platform=config["result_platform"],
+                    content_type=config["content_type"],
+                    title_or_content=content,
+                    author_nickname=row.get("nickname") or row.get("user_nickname") or row.get("user_name"),
+                    url=row.get(config["url"]) or row.get("url"),
+                    publish_time=publish_time,
+                    engagement=self._extract_engagement(row),
+                    source_keyword=row.get("source_keyword"),
+                    source_table=parent_table,
+                ))
+            if not parent_by_id:
+                continue
+            parent_maps[platform] = parent_by_id
+
+            comment_table = config["comment"]
+            try:
+                comment_columns = set(self._get_table_columns(comment_table))
+                if "last_modify_ts" not in comment_columns or config["comment_parent_id"] not in comment_columns:
+                    continue
+                comment_params: Dict[str, Any] = {
+                    "window_start": int(platform_start_ts * 1000),
+                    "window_end": int(platform_end_ts * 1000),
+                }
+                comment_filters = [
+                    "`last_modify_ts` >= :window_start",
+                    "`last_modify_ts` <= :window_end",
+                ]
+                if publication_start_date or publication_end_date:
+                    comment_publish_field = config["comment_publish"]
+                    if comment_publish_field not in comment_columns:
+                        logger.warning(
+                            f"Realtime comments skipped {comment_table}: publication field "
+                            f"{comment_publish_field} is unavailable"
+                        )
+                        continue
+                    if "publication_start" in topic_params:
+                        comment_params["comment_publication_start"] = topic_params[
+                            "publication_start"
+                        ]
+                        comment_filters.append(
+                            f"`{comment_publish_field}` >= :comment_publication_start"
+                        )
+                    if "publication_end" in topic_params:
+                        comment_params["comment_publication_end"] = topic_params[
+                            "publication_end"
+                        ]
+                        comment_filters.append(
+                            f"`{comment_publish_field}` < :comment_publication_end"
+                        )
+                parent_names = []
+                for index, parent_id in enumerate(parent_by_id):
+                    name = f"parent_id_{index}"
+                    parent_names.append(f":{name}")
+                    comment_params[name] = parent_id
+                comment_query = (
+                    f"SELECT * FROM `{comment_table}` WHERE {' AND '.join(comment_filters)} "
+                    f"AND `{config['comment_parent_id']}` IN ({', '.join(parent_names)}) "
+                    "ORDER BY `last_modify_ts` DESC, `id` DESC LIMIT :comment_limit"
+                )
+                comment_params["comment_limit"] = max(1, int(limit_per_table))
+                comments = self._execute_query(comment_query, comment_params)
+            except Exception as exc:
+                logger.warning(f"Realtime comment query failed for {platform}: {exc}")
+                realtime_errors.append(f"{platform} comments: {exc}")
+                continue
+            for row in comments:
+                parent_id = str(row.get(config["comment_parent_id"]))
+                parent = parent_by_id.get(parent_id)
+                if parent is None:
+                    continue
+                results.append(QueryResult(
+                    platform=config["result_platform"],
+                    content_type="comment",
+                    title_or_content=row.get("content") or "",
+                    author_nickname=row.get("nickname") or row.get("user_nickname") or row.get("user_name"),
+                    url=parent.get(config["url"]) or parent.get("url"),
+                    publish_time=self._to_datetime(row.get(config["comment_publish"])),
+                    engagement=self._extract_engagement(row),
+                    source_keyword=parent.get("source_keyword") or topic,
+                    source_table=comment_table,
+                ))
+
+        logger.info(
+            f"Realtime query completed: platforms={selected_platforms}, parents={sum(1 for result in results if result.content_type != 'comment')}, comments={sum(1 for result in results if result.content_type == 'comment')}"
+        )
+        if realtime_errors:
+            params_for_log["realtime_errors"] = realtime_errors
+        return DBResponse("search_topic_realtime", params_for_log, results=results, results_count=len(results))
         
     def get_comments_for_topic(self, topic: str, limit: int = 500) -> DBResponse:
         """
@@ -374,7 +765,7 @@ class MediaCrawlerDB:
         params_for_log = {'platform': platform, 'topic': topic, 'start_date': start_date, 'end_date': end_date, 'limit': limit}
         logger.info(f"--- TOOL: 平台定向搜索 (params: {params_for_log}) ---")
 
-        all_configs = { 'bilibili': [{'table': 'bilibili_video', 'fields': ['title', 'desc', 'source_keyword'], 'type': 'video', 'time_col': 'create_time', 'time_type': 'sec'}, {'table': 'bilibili_video_comment', 'fields': ['content'], 'type': 'comment'}], 'douyin': [{'table': 'douyin_aweme', 'fields': ['title', 'desc', 'source_keyword'], 'type': 'video', 'time_col': 'create_time', 'time_type': 'ms'}, {'table': 'douyin_aweme_comment', 'fields': ['content'], 'type': 'comment'}], 'kuaishou': [{'table': 'kuaishou_video', 'fields': ['title', 'desc', 'source_keyword'], 'type': 'video', 'time_col': 'create_time', 'time_type': 'ms'}, {'table': 'kuaishou_video_comment', 'fields': ['content'], 'type': 'comment'}], 'weibo': [{'table': 'weibo_note', 'fields': ['content', 'source_keyword'], 'type': 'note', 'time_col': 'create_date_time', 'time_type': 'str'}, {'table': 'weibo_note_comment', 'fields': ['content'], 'type': 'comment'}], 'xhs': [{'table': 'xhs_note', 'fields': ['title', 'desc', 'tag_list', 'source_keyword'], 'type': 'note', 'time_col': 'time', 'time_type': 'ms'}, {'table': 'xhs_note_comment', 'fields': ['content'], 'type': 'comment'}], 'zhihu': [{'table': 'zhihu_content', 'fields': ['title', 'desc', 'content_text', 'source_keyword'], 'type': 'content', 'time_col': 'created_time', 'time_type': 'sec_str'}, {'table': 'zhihu_comment', 'fields': ['content'], 'type': 'comment'}], 'tieba': [{'table': 'tieba_note', 'fields': ['title', 'desc', 'source_keyword'], 'type': 'note', 'time_col': 'publish_time', 'time_type': 'str'}, {'table': 'tieba_comment', 'fields': ['content'], 'type': 'comment'}] }
+        all_configs = { 'bilibili': [{'table': 'bilibili_video', 'fields': ['title', 'desc', 'source_keyword'], 'type': 'video', 'time_col': 'create_time', 'time_type': 'sec'}, {'table': 'bilibili_video_comment', 'fields': ['content'], 'type': 'comment'}], 'douyin': [{'table': 'douyin_aweme', 'fields': ['title', 'desc', 'source_keyword'], 'type': 'video', 'time_col': 'create_time', 'time_type': 'sec'}, {'table': 'douyin_aweme_comment', 'fields': ['content'], 'type': 'comment'}], 'kuaishou': [{'table': 'kuaishou_video', 'fields': ['title', 'desc', 'source_keyword'], 'type': 'video', 'time_col': 'create_time', 'time_type': 'ms'}, {'table': 'kuaishou_video_comment', 'fields': ['content'], 'type': 'comment'}], 'weibo': [{'table': 'weibo_note', 'fields': ['content', 'source_keyword'], 'type': 'note', 'time_col': 'create_date_time', 'time_type': 'str'}, {'table': 'weibo_note_comment', 'fields': ['content'], 'type': 'comment'}], 'xhs': [{'table': 'xhs_note', 'fields': ['title', 'desc', 'tag_list', 'source_keyword'], 'type': 'note', 'time_col': 'time', 'time_type': 'ms'}, {'table': 'xhs_note_comment', 'fields': ['content'], 'type': 'comment'}], 'zhihu': [{'table': 'zhihu_content', 'fields': ['title', 'desc', 'content_text', 'source_keyword'], 'type': 'content', 'time_col': 'created_time', 'time_type': 'sec_str'}, {'table': 'zhihu_comment', 'fields': ['content'], 'type': 'comment'}], 'tieba': [{'table': 'tieba_note', 'fields': ['title', 'desc', 'source_keyword'], 'type': 'note', 'time_col': 'publish_time', 'time_type': 'str'}, {'table': 'tieba_comment', 'fields': ['content'], 'type': 'comment'}] }
         
         if platform not in all_configs:
             return DBResponse("search_topic_on_platform", params_for_log, error_message=f"不支持的平台: {platform}")
