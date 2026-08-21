@@ -76,6 +76,7 @@ class LLMClient:
             model=self.model_name,
             messages=messages,
             timeout=timeout,
+            extra_body={"thinking": {"type": "disabled"}},
             **extra_params,
         )
 
@@ -118,6 +119,7 @@ class LLMClient:
                 model=self.model_name,
                 messages=messages,
                 timeout=timeout,
+                extra_body={"thinking": {"type": "disabled"}},
                 **extra_params,
             )
             
