@@ -1,71 +1,71 @@
-# EvidenceGuard Graceful Degradation Design
+# EvidenceGuard 证据不足降级设计
 
-## Goal
+## 目标
 
-Keep strict evidence grounding while allowing an Insight research run to finish when an individual paragraph cannot produce a grounded summary. Temporarily skip sentiment analysis by default through a reversible configuration switch.
+在保持严格证据约束的前提下，当某个 Insight 报告段落无法生成有原始证据支撑的摘要时，允许整个研究任务继续执行并生成报告。同时通过可恢复的配置开关，暂时默认跳过情感分析流程。
 
-## Required Behavior
+## 必须实现的行为
 
-### EvidenceGuard failures
+### EvidenceGuard 失败处理
 
-- `EvidenceGuard` continues to reject unsupported LLM output. Rejected text must never be written into paragraph state or the final report.
-- Only `EvidenceGuardError` is handled as a recoverable paragraph outcome. Database, network, configuration, LLM transport, serialization, and file-write errors retain their current failure behavior.
-- When a first summary is rejected, the paragraph is marked `evidence_insufficient`, its display content becomes the exact system-generated notice `证据不足，未生成结论。`, and processing continues with the next paragraph.
-- A paragraph without a grounded initial summary skips reflection because reflection requires a valid prior summary.
-- When a reflection summary is rejected, the previous grounded summary remains in use. If no grounded previous summary exists, the paragraph is marked `evidence_insufficient`.
-- EvidenceGuard degradation is logged as a warning and emitted as non-fatal progress state. It must not be logged as an unhandled exception or shown as the run-level error.
+- `EvidenceGuard` 继续拒绝没有原始证据支撑的 LLM 输出。被拒绝的文本不得写入段落状态或最终报告。
+- 只有 `EvidenceGuardError` 被视为可以降级处理的段落结果。数据库、网络、配置、LLM 传输、序列化和文件写入等异常继续保持当前失败行为。
+- 首次摘要被拒绝时，将段落状态标记为 `evidence_insufficient`，显示内容设置为固定的系统提示 `证据不足，未生成结论。`，然后继续处理下一个段落。
+- 没有有效首次摘要的段落跳过反思，因为反思流程依赖一份已经通过证据校验的历史摘要。
+- 反思摘要被拒绝时，继续使用上一版已经通过证据校验的摘要。如果不存在有效的上一版摘要，则将该段落标记为 `evidence_insufficient`。
+- EvidenceGuard 降级只记录 warning，并发送非致命进度状态。不得将其记录为未处理异常，也不得在界面上显示为整个研究任务失败。
 
-### Final report
+### 最终报告
 
-- Paragraph state explicitly distinguishes `grounded` from `evidence_insufficient`; the formatter must not infer status from arbitrary text.
-- Grounded paragraphs continue through the existing evidence filtering, citation validation, and evidence-source appendix generation.
-- Only a paragraph explicitly marked `evidence_insufficient` may bypass factual-text grounding, and only for the exact fixed notice `证据不足，未生成结论。`.
-- Any other uncited or unsupported paragraph content still raises `EvidenceGuardError`.
-- A report containing both grounded and evidence-insufficient paragraphs is valid and can be saved normally.
+- 段落状态必须明确区分 `grounded` 和 `evidence_insufficient`，最终格式化节点不得通过任意文本内容猜测段落状态。
+- `grounded` 段落继续执行现有的主题相关性过滤、引用校验和证据来源附录生成。
+- 只有明确标记为 `evidence_insufficient` 的段落可以跳过事实文本证据校验，并且其内容必须与固定提示 `证据不足，未生成结论。` 完全一致。
+- 任何其他未引用或无证据支撑的段落内容仍然必须抛出 `EvidenceGuardError`。
+- 同时包含正常证据段落和证据不足段落的报告属于有效报告，可以正常生成和保存。
 
-## State Model
+## 状态模型
 
-Add a persisted summary status to `Research` with a small closed set of values:
+在 `Research` 中增加可持久化的摘要状态字段，状态值限定为以下三种：
 
-- `pending`: no summary outcome yet.
-- `grounded`: `latest_summary` passed EvidenceGuard.
-- `evidence_insufficient`: no grounded summary is available; `latest_summary` contains only the fixed system notice.
+- `pending`：尚未产生摘要结果。
+- `grounded`：`latest_summary` 已通过 EvidenceGuard 校验。
+- `evidence_insufficient`：没有可用的合规摘要，`latest_summary` 只保存固定系统提示。
 
-The field is included in state serialization and restored with a backward-compatible default for older state files.
+该字段必须写入状态序列化结果。加载旧版状态文件时，如果文件中没有该字段，应使用向后兼容的默认值。
 
-## Sentiment Analysis Switch
+## 情感分析开关
 
-- `ENABLE_SENTIMENT_ANALYSIS` remains the single Insight-level feature switch and defaults to `False`.
-- When the switch is false, automatic sentiment analysis and the explicit `analyze_sentiment` tool path both return without initializing or invoking the sentiment model.
-- When the switch is true, existing behavior is restored. Per-search opt-out remains supported, but a per-search `True` value cannot override a globally disabled feature.
-- Disabling sentiment analysis must not alter search results, evidence binding, summaries, or report formatting.
+- `ENABLE_SENTIMENT_ANALYSIS` 继续作为 Insight 层唯一的情感分析功能开关，默认值改为 `False`。
+- 开关为 `False` 时，自动情感分析路径和独立的 `analyze_sentiment` 工具路径都必须直接返回，不得初始化或调用情感分析模型。
+- 开关改为 `True` 后恢复现有情感分析行为。单次搜索仍可以显式关闭情感分析，但单次搜索传入的 `True` 不得覆盖全局禁用状态。
+- 关闭情感分析不得改变搜索结果、证据绑定、摘要生成或报告格式化行为。
 
-## Data Flow
+## 数据流
 
-1. Search results are stored in `search_history` as before.
-2. The summary node generates candidate text and applies EvidenceGuard.
-3. On success, the paragraph stores the grounded text and status `grounded`.
-4. On `EvidenceGuardError`, orchestration stores the fixed notice and status `evidence_insufficient`, emits a warning, and continues.
-5. Final formatting branches on the explicit status: grounded content is validated normally; evidence-insufficient content is accepted only when it exactly matches the fixed notice.
-6. The mixed report is formatted and saved through the existing report path.
+1. 搜索结果继续按现有流程写入 `search_history`。
+2. 摘要节点生成候选文本并调用 EvidenceGuard 校验。
+3. 校验成功时，段落保存合规摘要，并将状态设为 `grounded`。
+4. 发生 `EvidenceGuardError` 时，编排层保存固定提示，将状态设为 `evidence_insufficient`，记录 warning，然后继续执行。
+5. 最终格式化节点根据明确状态分支处理：正常摘要按现有规则校验；证据不足段落只接受固定系统提示。
+6. 混合报告通过现有报告路径完成格式化和保存。
 
-## Testing
+## 测试范围
 
-- A first-summary EvidenceGuard rejection becomes `evidence_insufficient` and does not escape the paragraph workflow.
-- The rejected LLM text is not stored.
-- Reflection is skipped for an evidence-insufficient paragraph.
-- A non-EvidenceGuard exception still propagates.
-- A rejected reflection preserves the previous grounded summary.
-- Final formatting accepts the exact fixed notice only with explicit `evidence_insufficient` status.
-- Final formatting rejects arbitrary uncited content even if it resembles an insufficiency notice.
-- A mixed grounded/insufficient report completes and preserves citations for grounded sections.
-- Sentiment model initialization is not called when the global switch is false.
-- Setting the switch true restores automatic sentiment behavior.
-- State serialization round-trips the new summary status and loads older state without it.
+- 首次摘要触发 EvidenceGuard 后，段落变为 `evidence_insufficient`，异常不会逃逸出段落工作流。
+- 被 EvidenceGuard 拒绝的 LLM 文本不会写入状态。
+- 证据不足段落不会进入反思流程。
+- 非 `EvidenceGuardError` 异常仍然向上抛出。
+- 反思摘要被拒绝后保留上一版合规摘要。
+- 最终格式化节点只在存在明确 `evidence_insufficient` 状态时接受完全一致的固定提示。
+- 即使文本看起来类似证据不足提示，任意未引用内容也不能绕过 EvidenceGuard。
+- 同时包含正常段落和证据不足段落的报告可以完成生成，正常段落的引用保持完整。
+- 全局情感分析开关关闭时，不会调用情感模型初始化。
+- 全局情感分析开关开启后恢复自动情感分析。
+- 新摘要状态可以正确完成状态序列化和反序列化，旧状态文件也能正常加载。
 
-## Non-Goals
+## 不在本次修改范围内
 
-- Relaxing EvidenceGuard citation or numeric-fact checks.
-- Publishing rejected LLM output as a fallback.
-- Suppressing unrelated runtime failures.
-- Removing the sentiment analyzer implementation.
+- 放宽 EvidenceGuard 的引用校验或数字事实校验。
+- 将被拒绝的 LLM 文本作为兜底内容发布。
+- 隐藏或吞掉其他运行时异常。
+- 删除情感分析器实现。
