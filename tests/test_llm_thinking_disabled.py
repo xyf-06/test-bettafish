@@ -1,4 +1,5 @@
-from importlib import import_module
+from importlib.util import module_from_spec, spec_from_file_location
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -8,11 +9,12 @@ from InsightEngine.tools.keyword_optimizer import KeywordOptimizer
 
 
 DISABLED_THINKING = {"thinking": {"type": "disabled"}}
-ENGINE_CLIENT_MODULES = (
-    "InsightEngine.llms.base",
-    "MediaEngine.llms.base",
-    "QueryEngine.llms.base",
-    "ReportEngine.llms.base",
+PROJECT_ROOT = Path(__file__).resolve().parents[1]
+ENGINE_CLIENT_FILES = (
+    ("insight_llm_base", PROJECT_ROOT / "InsightEngine" / "llms" / "base.py"),
+    ("media_llm_base", PROJECT_ROOT / "MediaEngine" / "llms" / "base.py"),
+    ("query_llm_base", PROJECT_ROOT / "QueryEngine" / "llms" / "base.py"),
+    ("report_llm_base", PROJECT_ROOT / "ReportEngine" / "llms" / "base.py"),
 )
 
 
@@ -44,9 +46,18 @@ def capturing_client(completions):
     return SimpleNamespace(chat=SimpleNamespace(completions=completions))
 
 
-@pytest.mark.parametrize("module_name", ENGINE_CLIENT_MODULES)
-def test_engine_llm_clients_disable_thinking_for_sync_and_stream(module_name):
-    llm_class = import_module(module_name).LLMClient
+def load_llm_class(module_name, module_path):
+    spec = spec_from_file_location(module_name, module_path)
+    module = module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module.LLMClient
+
+
+@pytest.mark.parametrize("module_name,module_path", ENGINE_CLIENT_FILES)
+def test_engine_llm_clients_disable_thinking_for_sync_and_stream(
+    module_name, module_path
+):
+    llm_class = load_llm_class(module_name, module_path)
     llm = llm_class(
         api_key="test",
         model_name="test-model",
@@ -63,7 +74,10 @@ def test_engine_llm_clients_disable_thinking_for_sync_and_stream(module_name):
 
 
 def test_insight_retry_keeps_thinking_disabled():
-    llm_class = import_module("InsightEngine.llms.base").LLMClient
+    llm_class = load_llm_class(
+        "insight_llm_base_retry",
+        PROJECT_ROOT / "InsightEngine" / "llms" / "base.py",
+    )
     llm = llm_class(
         api_key="test",
         model_name="test-model",
