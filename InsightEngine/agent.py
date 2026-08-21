@@ -962,6 +962,12 @@ class DeepSearchAgent:
             # 反思循环
             self._reflection_loop(i)
             
+            summary = self.state.paragraphs[i].research.latest_summary
+            if not isinstance(summary, str) or not summary.strip():
+                raise EvidenceGuardError(
+                    f"段落 {i} 摘要为空，研究任务不能标记为完成"
+                )
+
             # 标记段落完成
             self.state.paragraphs[i].research.mark_completed()
             
@@ -1310,6 +1316,10 @@ class DeepSearchAgent:
         report_data = []
         for paragraph in self.state.paragraphs:
             content = paragraph.research.latest_summary
+            if not isinstance(content, str) or not content.strip():
+                raise EvidenceGuardError(
+                    f"段落 {paragraph.title or '(未命名)'} 摘要为空，禁止生成最终报告"
+                )
             
             report_data.append({
                 "title": paragraph.title,

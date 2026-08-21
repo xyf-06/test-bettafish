@@ -112,10 +112,12 @@ class ReportFormattingNode(BaseNode):
                             "(before={}, after=0)".format(topic_anchor, before_count)
                         )
                 paragraph_evidence = build_evidence_pack(evidence_sources)
-                content = enforce_grounded_text(
-                    paragraph.get("paragraph_latest_state", ""),
-                    paragraph_evidence,
-                )
+                content = str(paragraph.get("paragraph_latest_state", "") or "")
+                if not content.strip():
+                    raise EvidenceGuardError(
+                        "段落摘要为空，禁止生成只有证据索引的报告"
+                    )
+                content = enforce_grounded_text(content, paragraph_evidence)
                 content = append_evidence_sources(content, paragraph_evidence)
                 grounded_paragraphs.append({
                     "title": paragraph.get("title", ""),

@@ -105,6 +105,8 @@ class Research:
     
     def mark_completed(self):
         """标记为完成"""
+        if not isinstance(self.latest_summary, str) or not self.latest_summary.strip():
+            raise ValueError("研究摘要为空，不能标记段落完成")
         self.is_completed = True
     
     def to_dict(self) -> Dict[str, Any]:
@@ -220,6 +222,8 @@ class State:
     
     def mark_completed(self):
         """标记整个报告为完成"""
+        if not isinstance(self.final_report, str) or not self.final_report.strip():
+            raise ValueError("最终报告为空，不能标记任务完成")
         self.is_completed = True
         self.update_timestamp()
     

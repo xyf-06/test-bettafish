@@ -93,8 +93,7 @@ class FirstSummaryNode(StateMutationNode):
                 data = input_data.copy() if isinstance(input_data, dict) else input_data
             evidence_pack = build_evidence_pack(data.get("evidence_sources") or [])
             if not evidence_pack.sources:
-                logger.warning("首次总结缺少 search_history 原始证据，跳过该段内容写入")
-                return ""
+                raise EvidenceGuardError("没有 search_history 原始证据，禁止生成首次总结")
             data["evidence_sources"] = evidence_pack.as_prompt_sources()
             data["grounding_requirements"] = [
                 "只能使用 evidence_sources 中的原始 title/content/url 作为事实来源。",
@@ -130,6 +129,8 @@ class FirstSummaryNode(StateMutationNode):
             # 处理响应
             processed_response = self.process_output(response)
             processed_response = enforce_grounded_text(processed_response, evidence_pack)
+            if not processed_response.strip():
+                raise EvidenceGuardError("首次总结为空，禁止写入段落")
             
             logger.info("成功生成首次段落总结")
             return processed_response
@@ -217,13 +218,6 @@ class FirstSummaryNode(StateMutationNode):
             state.update_timestamp()
             return state
             
-        except EvidenceGuardError as e:
-            logger.warning(f"First summary evidence guard blocked content; skipping paragraph update: {str(e)}")
-            if 0 <= paragraph_index < len(state.paragraphs):
-                state.paragraphs[paragraph_index].research.latest_summary = ""
-                state.update_timestamp()
-                return state
-            raise e
         except Exception as e:
             logger.exception(f"??????: {str(e)}")
             raise e
@@ -276,8 +270,7 @@ class ReflectionSummaryNode(StateMutationNode):
                 data = input_data.copy() if isinstance(input_data, dict) else input_data
             evidence_pack = build_evidence_pack(data.get("evidence_sources") or [])
             if not evidence_pack.sources:
-                logger.warning("反思总结缺少 search_history 原始证据，跳过该段内容写入")
-                return ""
+                raise EvidenceGuardError("没有 search_history 原始证据，禁止生成反思总结")
             data["evidence_sources"] = evidence_pack.as_prompt_sources()
             data["grounding_requirements"] = [
                 "只能使用 evidence_sources 中的原始 title/content/url 作为事实来源。",
@@ -318,12 +311,18 @@ class ReflectionSummaryNode(StateMutationNode):
                 logger.warning(f"反思总结未通过 evidence guard，回退到上一版段落: {str(guard_error)}")
                 fallback_response = data.get("paragraph_latest_state", "")
                 try:
-                    return enforce_grounded_text(fallback_response, evidence_pack)
+                    fallback_response = enforce_grounded_text(fallback_response, evidence_pack)
+                    if not fallback_response.strip():
+                        raise EvidenceGuardError("反思总结及其回退内容均为空")
+                    return fallback_response
                 except EvidenceGuardError as fallback_error:
-                    logger.warning(f"上一版段落也缺少 search_history 证据支撑，跳过该段: {str(fallback_error)}")
-                    return ""
+                    raise EvidenceGuardError(
+                        "反思总结未通过证据校验，且上一版总结不可用"
+                    ) from fallback_error
             
             logger.info("成功生成反思总结")
+            if not processed_response.strip():
+                raise EvidenceGuardError("反思总结为空，禁止写入段落")
             return processed_response
             
         except Exception as e:

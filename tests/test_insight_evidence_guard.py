@@ -194,32 +194,30 @@ class TestInsightEvidenceGuard(unittest.TestCase):
                 ],
             })
 
-    def test_first_summary_node_skips_empty_evidence_without_calling_llm(self):
+    def test_first_summary_node_rejects_empty_evidence_without_calling_llm(self):
         node = FirstSummaryNode(ExplodingLLM())
 
-        result = node.run({
-            "title": "苹果手机讨论",
-            "content": "分析苹果手机相关讨论",
-            "search_query": "苹果手机",
-            "search_results": [],
-            "evidence_sources": [],
-        })
+        with self.assertRaises(EvidenceGuardError):
+            node.run({
+                "title": "苹果手机讨论",
+                "content": "分析苹果手机相关讨论",
+                "search_query": "苹果手机",
+                "search_results": [],
+                "evidence_sources": [],
+            })
 
-        self.assertEqual(result, "")
-
-    def test_reflection_summary_node_skips_empty_evidence_without_calling_llm(self):
+    def test_reflection_summary_node_rejects_empty_evidence_without_calling_llm(self):
         node = ReflectionSummaryNode(ExplodingLLM())
 
-        result = node.run({
-            "title": "苹果手机讨论",
-            "content": "分析苹果手机相关讨论",
-            "search_query": "苹果手机",
-            "search_results": [],
-            "paragraph_latest_state": "旧内容也不能在没有新证据时保留。",
-            "evidence_sources": [],
-        })
-
-        self.assertEqual(result, "")
+        with self.assertRaises(EvidenceGuardError):
+            node.run({
+                "title": "苹果手机讨论",
+                "content": "分析苹果手机相关讨论",
+                "search_query": "苹果手机",
+                "search_results": [],
+                "paragraph_latest_state": "旧内容也不能在没有新证据时保留。",
+                "evidence_sources": [],
+            })
 
     def test_first_summary_process_output_extracts_multiline_json_field(self):
         node = FirstSummaryNode(ExplodingLLM())
@@ -268,7 +266,7 @@ class TestInsightEvidenceGuard(unittest.TestCase):
 
         self.assertEqual(result, "用户表示关注苹果手机购买讨论。[S1]")
 
-    def test_first_summary_mutate_state_skips_unguarded_update_without_aborting_report(self):
+    def test_first_summary_mutate_state_propagates_evidence_guard_failure(self):
         node = FirstSummaryNode(FixedLLM(
             '{"paragraph_latest_state": "Only one source exists.[S1]"}'
         ))
@@ -278,20 +276,97 @@ class TestInsightEvidenceGuard(unittest.TestCase):
             paragraphs=[Paragraph(title="spread", content="analyze spread")],
         )
 
-        result_state = node.mutate_state({
-            "title": "spread",
-            "content": "analyze spread",
-            "search_query": "digital product complaints",
-            "search_results": [],
-            "evidence_sources": [
-                {
-                    "title": "iPhone 17 Pro battery discussion",
-                    "content": "iPhone 17 Pro battery discussion",
-                }
-            ],
-        }, state, 0)
+        with self.assertRaises(EvidenceGuardError):
+            node.mutate_state({
+                "title": "spread",
+                "content": "analyze spread",
+                "search_query": "digital product complaints",
+                "search_results": [],
+                "evidence_sources": [
+                    {
+                        "title": "iPhone 17 Pro battery discussion",
+                        "content": "iPhone 17 Pro battery discussion",
+                    }
+                ],
+            }, state, 0)
 
-        self.assertEqual(result_state.paragraphs[0].research.latest_summary, "")
+        self.assertFalse(state.paragraphs[0].research.is_completed)
+        self.assertEqual(state.paragraphs[0].research.latest_summary, "")
+
+    def test_final_formatter_rejects_empty_summary_even_when_evidence_exists(self):
+        formatter = ReportFormattingNode(ExplodingLLM())
+
+        with self.assertRaises(EvidenceGuardError):
+            formatter.run([
+                {
+                    "title": "监管讨论",
+                    "paragraph_latest_state": "",
+                    "evidence_sources": [
+                        {
+                            "title": "AI监管讨论",
+                            "content": "开发者讨论开源模型备案流程。",
+                            "url": "https://example.test/ai-regulation",
+                        }
+                    ],
+                }
+            ])
+
+    def test_final_report_rejects_empty_paragraph_before_marking_state_complete(self):
+        agent = object.__new__(DeepSearchAgent)
+        agent.report_formatting_node = ReportFormattingNode(ExplodingLLM())
+        agent.state = State(
+            query="人工智能",
+            report_title="人工智能报告",
+            paragraphs=[
+                Paragraph(
+                    title="监管讨论",
+                    research=Research(
+                        latest_summary="",
+                        search_history=[
+                            Search(
+                                title="AI监管讨论",
+                                content="开发者讨论开源模型备案流程。",
+                            )
+                        ],
+                    ),
+                )
+            ],
+        )
+
+        with self.assertRaises(EvidenceGuardError):
+            agent._generate_final_report()
+
+        self.assertFalse(agent.state.is_completed)
+        self.assertEqual(agent.state.final_report, "")
+
+    def test_research_cannot_be_marked_complete_with_empty_summary(self):
+        research = Research(latest_summary="   ")
+
+        with self.assertRaises(ValueError):
+            research.mark_completed()
+
+        self.assertFalse(research.is_completed)
+
+    def test_state_cannot_be_marked_complete_with_empty_report(self):
+        state = State(final_report="\n\t")
+
+        with self.assertRaises(ValueError):
+            state.mark_completed()
+
+        self.assertFalse(state.is_completed)
+
+    def test_agent_rejects_empty_summary_before_marking_paragraph_complete(self):
+        agent = object.__new__(DeepSearchAgent)
+        agent.state = State(
+            paragraphs=[Paragraph(title="监管讨论", research=Research())]
+        )
+        agent._initial_search_and_summary = lambda _index: None
+        agent._reflection_loop = lambda _index: None
+
+        with self.assertRaises(EvidenceGuardError):
+            agent._process_paragraphs()
+
+        self.assertFalse(agent.state.paragraphs[0].research.is_completed)
 
     def test_agent_does_not_fallback_when_evidence_guard_blocks_report(self):
         formatter = GuardFailingFormatter()
