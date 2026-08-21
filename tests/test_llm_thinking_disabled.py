@@ -3,6 +3,9 @@ from types import SimpleNamespace
 
 import pytest
 
+from ForumEngine.llm_host import ForumHost
+from InsightEngine.tools.keyword_optimizer import KeywordOptimizer
+
 
 DISABLED_THINKING = {"thinking": {"type": "disabled"}}
 ENGINE_CLIENT_MODULES = (
@@ -75,3 +78,33 @@ def test_insight_retry_keeps_thinking_disabled():
     assert llm.invoke("system", "user") == "ok"
     assert len(completions.calls) == 2
     assert all(call["extra_body"] == DISABLED_THINKING for call in completions.calls)
+
+
+def test_forum_host_disables_thinking():
+    host = ForumHost(
+        api_key="test",
+        base_url="http://example.test/v1",
+        model_name="test-model",
+    )
+    completions = CapturingCompletions()
+    host.client = capturing_client(completions)
+
+    result = host._call_qwen_api("system", "user")
+
+    assert result == {"success": True, "content": "ok"}
+    assert completions.calls[0]["extra_body"] == DISABLED_THINKING
+
+
+def test_keyword_optimizer_disables_thinking():
+    optimizer = KeywordOptimizer(
+        api_key="test",
+        base_url="http://example.test/v1",
+        model_name="test-model",
+    )
+    completions = CapturingCompletions()
+    optimizer.client = capturing_client(completions)
+
+    result = optimizer._call_qwen_api("system", "user")
+
+    assert result == {"success": True, "content": "ok"}
+    assert completions.calls[0]["extra_body"] == DISABLED_THINKING

@@ -212,6 +212,7 @@ class KeywordOptimizer:
                     {"role": "user", "content": user_prompt}
                 ],
                 temperature=0.7,
+                extra_body={"thinking": {"type": "disabled"}},
             )
 
             if response.choices:
