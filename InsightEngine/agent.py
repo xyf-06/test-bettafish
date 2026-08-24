@@ -478,6 +478,25 @@ class DeepSearchAgent:
                 unique_results.append(result)
         
         return unique_results
+
+    @staticmethod
+    def _search_result_to_evidence(result, search_query: str) -> Dict[str, Any]:
+        display_text = result.title_or_content or ""
+        return {
+            "title": result.title or display_text,
+            "url": result.url or "",
+            "content": result.content or display_text,
+            "score": result.hotness_score,
+            "published_date": (
+                result.publish_time.isoformat() if result.publish_time else None
+            ),
+            "platform": result.platform,
+            "source_table": result.source_table,
+            "source_keyword": result.source_keyword or search_query,
+            "content_type": result.content_type,
+            "author": result.author_nickname,
+            "engagement": result.engagement,
+        }
     
     def _perform_sentiment_analysis(self, results: List) -> Optional[Dict[str, Any]]:
         """
@@ -502,7 +521,7 @@ class DeepSearchAgent:
             results_dict = []
             for result in results:
                 result_dict = {
-                    "content": result.title_or_content,
+                    "content": result.content or result.title_or_content,
                     "platform": result.platform,
                     "author": result.author_nickname,
                     "url": result.url,
@@ -1085,20 +1104,9 @@ class DeepSearchAgent:
             else:
                 max_results = len(search_response.results)  # 不限制，传递所有结果
             for result in self._select_platform_balanced_results(search_response.results, max_results):
-                search_results.append({
-                    'title': result.title_or_content,
-                    'url': result.url or "",
-                    'content': result.title_or_content,
-                    'score': result.hotness_score,
-                    'raw_content': result.title_or_content,
-                    'published_date': result.publish_time.isoformat() if result.publish_time else None,
-                    'platform': result.platform,
-                    'source_table': result.source_table,
-                    'source_keyword': result.source_keyword or search_query,
-                    'content_type': result.content_type,
-                    'author': result.author_nickname,
-                    'engagement': result.engagement
-                })
+                search_results.append(
+                    self._search_result_to_evidence(result, search_query)
+                )
         
         if search_results:
             _message = f"  - 找到 {len(search_results)} 个搜索结果"
@@ -1258,20 +1266,9 @@ class DeepSearchAgent:
                 else:
                     max_results = len(search_response.results)  # 不限制，传递所有结果
                 for result in self._select_platform_balanced_results(search_response.results, max_results):
-                    search_results.append({
-                        'title': result.title_or_content,
-                        'url': result.url or "",
-                        'content': result.title_or_content,
-                        'score': result.hotness_score,
-                        'raw_content': result.title_or_content,
-                        'published_date': result.publish_time.isoformat() if result.publish_time else None,
-                        'platform': result.platform,
-                        'source_table': result.source_table,
-                        'source_keyword': result.source_keyword or search_query,
-                        'content_type': result.content_type,
-                        'author': result.author_nickname,
-                        'engagement': result.engagement
-                    })
+                    search_results.append(
+                        self._search_result_to_evidence(result, search_query)
+                    )
             
             if search_results:
                 _message = f"    找到 {len(search_results)} 个反思搜索结果"

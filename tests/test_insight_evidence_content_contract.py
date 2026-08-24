@@ -3,7 +3,7 @@ from types import SimpleNamespace
 import pytest
 
 from InsightEngine.agent import DeepSearchAgent
-from InsightEngine.state.state import Research
+from InsightEngine.state.state import Research, State
 from InsightEngine.tools.search import DBResponse, MediaCrawlerDB, QueryResult
 
 
@@ -172,3 +172,116 @@ def test_comment_search_stores_comment_as_body_without_fake_title():
     assert result.title == ""
     assert result.content == "这次联名口味清爽"
     assert result.title_or_content == "这次联名口味清爽"
+
+
+class RecordingSummaryNode:
+    def __init__(self):
+        self.calls = []
+
+    def mutate_state(self, input_data, state, paragraph_index, **kwargs):
+        self.calls.append(input_data)
+        state.paragraphs[paragraph_index].research.latest_summary = (
+            "用户评价正文提到甜度偏高。[S1]"
+        )
+        return state
+
+
+class FixedSearchNode:
+    def run(self, input_data, **kwargs):
+        return {
+            "search_query": "瑞幸 新品",
+            "search_tool": "search_topic_globally",
+            "reasoning": "围绕主题补充证据",
+        }
+
+
+def _agent_for_summary_mapping():
+    agent = object.__new__(DeepSearchAgent)
+    agent.state = State(query="瑞幸新品反馈")
+    agent.state.add_paragraph("新品反馈", "分析用户原始反馈")
+    agent.config = SimpleNamespace(
+        MAX_REFLECTIONS=1,
+        DEFAULT_SEARCH_TOPIC_GLOBALLY_LIMIT_PER_TABLE=2,
+        DEFAULT_SEARCH_TOPIC_BY_DATE_LIMIT_PER_TABLE=2,
+        DEFAULT_GET_COMMENTS_FOR_TOPIC_LIMIT=2,
+        DEFAULT_SEARCH_TOPIC_ON_PLATFORM_LIMIT=2,
+        DEFAULT_SEARCH_HOT_CONTENT_LIMIT=2,
+        MAX_SEARCH_RESULTS_FOR_LLM=0,
+        MAX_CONTENT_LENGTH=1000,
+    )
+    agent.first_search_node = FixedSearchNode()
+    agent.reflection_node = FixedSearchNode()
+    agent.first_summary_node = RecordingSummaryNode()
+    agent.reflection_summary_node = RecordingSummaryNode()
+    result = QueryResult(
+        platform="xhs",
+        content_type="note",
+        title_or_content="瑞幸七夕新品",
+        title="瑞幸七夕新品",
+        content="用户评价正文提到甜度偏高",
+        source_keyword="瑞幸 新品",
+        source_table="xhs_note",
+    )
+    agent.execute_search_tool = lambda *args, **kwargs: DBResponse(
+        tool_name="search_topic_globally",
+        parameters={},
+        results=[result],
+        results_count=1,
+    )
+    return agent
+
+
+def test_initial_and_reflection_summaries_receive_complete_body():
+    agent = _agent_for_summary_mapping()
+
+    agent._initial_search_and_summary(0)
+    agent._reflection_loop(0)
+
+    first_evidence = agent.first_summary_node.calls[0]["evidence_sources"][0]
+    reflection_evidence = agent.reflection_summary_node.calls[0]["evidence_sources"][0]
+    assert first_evidence["title"] == "瑞幸七夕新品"
+    assert first_evidence["content"] == "用户评价正文提到甜度偏高"
+    assert "raw_content" not in first_evidence
+    assert reflection_evidence["content"] == "用户评价正文提到甜度偏高"
+
+
+def test_search_state_json_round_trip_keeps_complete_body():
+    research = Research()
+    research.add_search_results(
+        "瑞幸",
+        [{"title": "联名新品", "content": "完整消费者评价正文"}],
+    )
+
+    restored = Research.from_dict(research.to_dict())
+
+    assert restored.search_history[0].title == "联名新品"
+    assert restored.search_history[0].content == "完整消费者评价正文"
+
+
+def test_sentiment_analysis_prefers_complete_body_over_display_text():
+    captured = {}
+
+    class SentimentAnalyzer:
+        is_initialized = True
+        is_disabled = False
+
+        def analyze_query_results(self, query_results, text_field, min_confidence):
+            captured["query_results"] = query_results
+            captured["text_field"] = text_field
+            return {"sentiment_analysis": {"total_analyzed": 1}}
+
+    agent = object.__new__(DeepSearchAgent)
+    agent.sentiment_analyzer = SentimentAnalyzer()
+    result = QueryResult(
+        platform="xhs",
+        content_type="note",
+        title_or_content="联名新品",
+        title="联名新品",
+        content="用户评价正文称甜度偏高",
+    )
+
+    analysis = agent._perform_sentiment_analysis([result])
+
+    assert analysis == {"total_analyzed": 1}
+    assert captured["text_field"] == "content"
+    assert captured["query_results"][0]["content"] == "用户评价正文称甜度偏高"

@@ -163,6 +163,19 @@ class TestInsightTopicFilter(unittest.TestCase):
                 }
             ])
 
+    def test_topic_filter_uses_structured_body_when_display_text_lacks_topic(self):
+        result = QueryResult(
+            platform="xhs",
+            content_type="note",
+            title_or_content="七夕饮品体验",
+            title="七夕饮品体验",
+            content="瑞幸新品甜度偏高，但包装受到好评",
+        )
+
+        filtered = filter_topic_relevant_results([result], "瑞幸")
+
+        self.assertEqual(filtered, [result])
+
 
 if __name__ == "__main__":
     unittest.main()
