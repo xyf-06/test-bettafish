@@ -24,6 +24,19 @@ class FixedLLM:
         return self.response
 
 
+class SequenceLLM:
+    def __init__(self, outcomes):
+        self.outcomes = list(outcomes)
+        self.calls = []
+
+    def stream_invoke_to_string(self, system_prompt, user_prompt, **kwargs):
+        self.calls.append({"system_prompt": system_prompt, "user_prompt": user_prompt})
+        outcome = self.outcomes[len(self.calls) - 1]
+        if isinstance(outcome, Exception):
+            raise outcome
+        return outcome
+
+
 class GuardFailingFormatter:
     def __init__(self):
         self.fallback_called = False
@@ -37,6 +50,22 @@ class GuardFailingFormatter:
 
 
 class TestInsightEvidenceGuard(unittest.TestCase):
+    @staticmethod
+    def _first_summary_input():
+        return {
+            "title": "新品反馈",
+            "content": "分析新品反馈",
+            "search_query": "品牌 新品 反馈",
+            "search_results": [],
+            "evidence_sources": [
+                {
+                    "title": "新品反馈",
+                    "content": "用户表示关注新品口味。",
+                    "url": "https://example.test/new-product",
+                }
+            ],
+        }
+
     def test_rejects_numeric_claim_not_found_in_raw_search_history(self):
         evidence_pack = build_evidence_pack([
             {
@@ -205,6 +234,66 @@ class TestInsightEvidenceGuard(unittest.TestCase):
                 "search_results": [],
                 "evidence_sources": [],
             })
+
+    def test_first_summary_returns_first_grounded_candidate_without_retry(self):
+        llm = SequenceLLM(
+            ['{"paragraph_latest_state":"用户表示关注新品口味。[S1]"}']
+        )
+
+        result = FirstSummaryNode(llm).run(self._first_summary_input())
+
+        self.assertEqual(result, "用户表示关注新品口味。[S1]")
+        self.assertEqual(len(llm.calls), 1)
+
+    def test_first_summary_regenerates_with_latest_guard_feedback(self):
+        llm = SequenceLLM(
+            [
+                '{"paragraph_latest_state":"用户表示关注新品口味。"}',
+                '{"paragraph_latest_state":"用户表示关注新品口味。[S1]"}',
+            ]
+        )
+
+        result = FirstSummaryNode(llm).run(self._first_summary_input())
+
+        self.assertEqual(result, "用户表示关注新品口味。[S1]")
+        self.assertEqual(len(llm.calls), 2)
+        retry_prompt = llm.calls[1]["user_prompt"]
+        self.assertIn('"attempt": 1', retry_prompt)
+        self.assertIn("缺少证据引用", retry_prompt)
+        self.assertIn("用户表示关注新品口味。", retry_prompt)
+
+    def test_first_summary_stops_when_guard_error_fingerprint_repeats(self):
+        invalid = '{"paragraph_latest_state":"用户表示关注新品口味。"}'
+        llm = SequenceLLM([invalid, invalid, invalid])
+
+        with self.assertRaisesRegex(EvidenceGuardError, "缺少证据引用"):
+            FirstSummaryNode(llm).run(self._first_summary_input())
+
+        self.assertEqual(len(llm.calls), 2)
+
+    def test_first_summary_uses_all_attempts_when_guard_error_changes(self):
+        llm = SequenceLLM(
+            [
+                '{"paragraph_latest_state":"首轮无引文占位。"}',
+                '{"paragraph_latest_state":"第二轮错误。[S99]"}',
+                '{"paragraph_latest_state":"用户普遍否定新品定价。[S1]"}',
+            ]
+        )
+
+        with self.assertRaisesRegex(EvidenceGuardError, "缺少原始证据文本支撑"):
+            FirstSummaryNode(llm).run(self._first_summary_input())
+
+        self.assertEqual(len(llm.calls), 3)
+        self.assertNotIn("首轮无引文占位", llm.calls[2]["user_prompt"])
+        self.assertIn("第二轮错误。[S99]", llm.calls[2]["user_prompt"])
+
+    def test_first_summary_does_not_regenerate_transport_errors(self):
+        llm = SequenceLLM([RuntimeError("transport failed")])
+
+        with self.assertRaisesRegex(RuntimeError, "transport failed"):
+            FirstSummaryNode(llm).run(self._first_summary_input())
+
+        self.assertEqual(len(llm.calls), 1)
 
     def test_reflection_summary_node_rejects_empty_evidence_without_calling_llm(self):
         node = ReflectionSummaryNode(ExplodingLLM())
