@@ -266,6 +266,16 @@ class MediaCrawlerDB:
         )
         return cls._extract_text_fields(row, title_field, content_fields)
 
+    def _available_search_fields(
+        self,
+        table: str,
+        candidates: Sequence[str],
+    ) -> List[str]:
+        columns = set(self._get_table_columns(table))
+        if not columns:
+            return list(candidates)
+        return [field_name for field_name in candidates if field_name in columns]
+
     def search_hot_content(
         self,
         time_period: Literal['24h', 'week', 'year'] = 'week',
@@ -348,9 +358,13 @@ class MediaCrawlerDB:
         search_configs = { 'bilibili_video': {'fields': ['title', 'desc', 'source_keyword'], 'type': 'video'}, 'bilibili_video_comment': {'fields': ['content'], 'type': 'comment'}, 'douyin_aweme': {'fields': ['title', 'desc', 'source_keyword'], 'type': 'video'}, 'douyin_aweme_comment': {'fields': ['content'], 'type': 'comment'}, 'kuaishou_video': {'fields': ['title', 'desc', 'source_keyword'], 'type': 'video'}, 'kuaishou_video_comment': {'fields': ['content'], 'type': 'comment'}, 'weibo_note': {'fields': ['content', 'source_keyword'], 'type': 'note'}, 'weibo_note_comment': {'fields': ['content'], 'type': 'comment'}, 'xhs_note': {'fields': ['title', 'desc', 'tag_list', 'source_keyword'], 'type': 'note'}, 'xhs_note_comment': {'fields': ['content'], 'type': 'comment'}, 'zhihu_content': {'fields': ['title', 'desc', 'content_text', 'source_keyword'], 'type': 'content'}, 'zhihu_comment': {'fields': ['content'], 'type': 'comment'}, 'tieba_note': {'fields': ['title', 'desc', 'source_keyword'], 'type': 'note'}, 'tieba_comment': {'fields': ['content'], 'type': 'comment'}, 'daily_news': {'fields': ['title'], 'type': 'news'}, }
         
         for table, config in search_configs.items():
+            search_fields = self._available_search_fields(table, config['fields'])
+            if not search_fields:
+                logger.warning(f"Search skipped {table}: no configured topic fields are available")
+                continue
             param_dict = {}
             where_clauses = []
-            for idx, field in enumerate(config['fields']):
+            for idx, field in enumerate(search_fields):
                 pname = f"term_{idx}"
                 where_clauses.append(f'{self._wrap_query_field_with_dialect(field)} LIKE :{pname}')
                 param_dict[pname] = search_term
@@ -359,11 +373,13 @@ class MediaCrawlerDB:
             query = f'SELECT * FROM {self._wrap_query_field_with_dialect(table)} WHERE {where_clause} ORDER BY id DESC LIMIT :limit'
             raw_results = self._execute_query(query, param_dict)
             for row in raw_results:
-                content = (row.get('title') or row.get('content') or row.get('desc') or row.get('content_text', ''))
+                title, body, display_text = self._extract_table_text(row, table)
                 time_key = row.get('create_time') or row.get('time') or row.get('created_time') or row.get('publish_time') or row.get('crawl_date')
                 all_results.append(QueryResult(
                     platform=table.split('_')[0], content_type=config['type'],
-                    title_or_content=content if content else '',
+                    title_or_content=display_text,
+                    title=title,
+                    content=body,
                     author_nickname=row.get('nickname') or row.get('user_nickname') or row.get('user_name'),
                     url=row.get('video_url') or row.get('note_url') or row.get('content_url') or row.get('url') or row.get('aweme_url'),
                     publish_time=self._to_datetime(time_key),
@@ -403,9 +419,13 @@ class MediaCrawlerDB:
         }
 
         for table, config in search_configs.items():
+            search_fields = self._available_search_fields(table, config['fields'])
+            if not search_fields:
+                logger.warning(f"Search skipped {table}: no configured topic fields are available")
+                continue
             param_dict = {}
             topic_clauses = []
-            for idx, field in enumerate(config['fields']):
+            for idx, field in enumerate(search_fields):
                 pname = f"term_{idx}"
                 topic_clauses.append(f'{self._wrap_query_field_with_dialect(field)} LIKE :{pname}')
                 param_dict[pname] = search_term
@@ -443,11 +463,13 @@ class MediaCrawlerDB:
             query = f'SELECT * FROM {self._wrap_query_field_with_dialect(table)} WHERE {where_clause} ORDER BY id DESC LIMIT :limit'
             raw_results = self._execute_query(query, param_dict)
             for row in raw_results:
-                content = (row.get('title') or row.get('content') or row.get('desc') or row.get('content_text', ''))
+                title, body, display_text = self._extract_table_text(row, table)
                 time_key = row.get('create_time') or row.get('time') or row.get('created_time') or row.get('publish_time') or row.get('crawl_date')
                 all_results.append(QueryResult(
                     platform=table.split('_')[0], content_type=config['type'],
-                    title_or_content=content if content else '',
+                    title_or_content=display_text,
+                    title=title,
+                    content=body,
                     author_nickname=row.get('nickname') or row.get('user_nickname') or row.get('user_name'),
                     url=row.get('video_url') or row.get('note_url') or row.get('content_url') or row.get('url') or row.get('aweme_url'),
                     publish_time=self._to_datetime(time_key),
@@ -840,9 +862,13 @@ class MediaCrawlerDB:
 
         for config in platform_configs:
             table = config['table']
-            topic_clause = " OR ".join([f"`{field}` LIKE %s" for field in config['fields']])
+            search_fields = self._available_search_fields(table, config['fields'])
+            if not search_fields:
+                logger.warning(f"Search skipped {table}: no configured topic fields are available")
+                continue
+            topic_clause = " OR ".join([f"`{field}` LIKE %s" for field in search_fields])
             query = f"SELECT * FROM `{table}` WHERE {topic_clause}"
-            params = [search_term] * len(config['fields'])
+            params = [search_term] * len(search_fields)
 
             if start_dt and end_dt and 'time_col' in config:
                 time_col, time_type = config['time_col'], config['time_type']
@@ -862,9 +888,31 @@ class MediaCrawlerDB:
 
             raw_results = self._execute_query(query, tuple(params))
             for row in raw_results:
-                content = (row.get('title') or row.get('content') or row.get('desc') or row.get('content_text', ''))
+                title, body, display_text = self._extract_table_text(row, table)
                 time_key = config.get('time_col') and row.get(config.get('time_col'))
-                all_results.append(QueryResult(platform=platform, content_type=config['type'], title_or_content=content if content else '', author_nickname=row.get('nickname') or row.get('user_nickname'), url=row.get('video_url') or row.get('note_url') or row.get('content_url') or row.get('url') or row.get('aweme_url'), publish_time=self._to_datetime(time_key), engagement=self._extract_engagement(row), source_keyword=row.get('source_keyword'), source_table=table))
+                all_results.append(QueryResult(
+                    platform=platform,
+                    content_type=config['type'],
+                    title_or_content=display_text,
+                    author_nickname=(
+                        row.get('nickname')
+                        or row.get('user_nickname')
+                        or row.get('user_name')
+                    ),
+                    url=(
+                        row.get('video_url')
+                        or row.get('note_url')
+                        or row.get('content_url')
+                        or row.get('url')
+                        or row.get('aweme_url')
+                    ),
+                    publish_time=self._to_datetime(time_key),
+                    engagement=self._extract_engagement(row),
+                    source_keyword=row.get('source_keyword'),
+                    source_table=table,
+                    title=title,
+                    content=body,
+                ))
         
         return DBResponse("search_topic_on_platform", params_for_log, results=all_results, results_count=len(all_results))
 

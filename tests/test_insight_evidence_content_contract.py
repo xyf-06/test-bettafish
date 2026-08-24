@@ -47,3 +47,75 @@ def test_table_text_extraction_deduplicates_body_and_falls_back_to_title():
         "xhs_note",
     )
     assert xhs_content == "同一正文"
+
+
+def _db_with_zhihu_row():
+    row = {
+        "id": 1,
+        "title": "瑞幸七夕新品标题",
+        "desc": "新品描述",
+        "content_text": "消费者评价正文",
+        "source_keyword": "瑞幸 新品",
+        "content_url": "https://www.zhihu.com/question/1/answer/2",
+        "created_time": 1787500000,
+        "user_nickname": "用户甲",
+    }
+    db = object.__new__(MediaCrawlerDB)
+    db._get_table_columns = lambda table: set(row) if table == "zhihu_content" else set()
+    captured = []
+
+    def execute(query, params=None):
+        captured.append((query, params))
+        if "FROM `zhihu_content`" in query or 'FROM "zhihu_content"' in query:
+            return [row]
+        return []
+
+    db._execute_query = execute
+    return db, captured
+
+
+@pytest.mark.parametrize(
+    ("method_name", "kwargs"),
+    [
+        ("search_topic_globally", {"topic": "瑞幸", "limit_per_table": 2}),
+        (
+            "search_topic_by_date",
+            {
+                "topic": "瑞幸",
+                "start_date": "2026-08-01",
+                "end_date": "2026-08-24",
+                "limit_per_table": 2,
+            },
+        ),
+        (
+            "search_topic_on_platform",
+            {"platform": "zhihu", "topic": "瑞幸", "limit": 2},
+        ),
+    ],
+)
+def test_non_realtime_searches_preserve_title_and_complete_body(method_name, kwargs):
+    db, _ = _db_with_zhihu_row()
+
+    response = getattr(db, method_name)(**kwargs)
+    result = next(item for item in response.results if item.source_table == "zhihu_content")
+
+    assert result.title == "瑞幸七夕新品标题"
+    assert result.content == "新品描述\n消费者评价正文"
+    assert result.title_or_content == "瑞幸七夕新品标题"
+    assert "瑞幸 新品" not in result.content
+
+
+def test_global_search_omits_missing_optional_topic_columns():
+    db, captured = _db_with_zhihu_row()
+    db._get_table_columns = lambda table: (
+        {"id", "title", "content_text", "source_keyword"}
+        if table == "zhihu_content"
+        else set()
+    )
+
+    db.search_topic_globally("瑞幸", limit_per_table=2)
+
+    query = next(sql for sql, _ in captured if "zhihu_content" in sql)
+    assert "`content_text` LIKE" in query or '"content_text" LIKE' in query
+    assert "`desc` LIKE" not in query
+    assert '"desc" LIKE' not in query
