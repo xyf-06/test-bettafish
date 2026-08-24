@@ -27,7 +27,7 @@ import os
 import json
 from loguru import logger
 import asyncio
-from typing import List, Dict, Any, Optional, Sequence
+from typing import List, Dict, Any, Optional, Sequence, Tuple
 try:
     from typing import Literal
 except ImportError:
@@ -52,6 +52,8 @@ class QueryResult:
     source_keyword: Optional[str] = None
     hotness_score: float = 0.0
     source_table: str = ""
+    title: str = ""
+    content: str = ""
 
 @dataclass
 class DBResponse:
@@ -118,6 +120,25 @@ REALTIME_TABLES = {
         "topic_fields": ("title", "desc", "source_keyword"), "content_type": "note",
         "url": "note_url", "publish": "publish_time", "comment_publish": "publish_time",
     },
+}
+
+
+TABLE_TEXT_FIELDS: Dict[str, Tuple[Optional[str], Tuple[str, ...]]] = {
+    "bilibili_video": ("title", ("desc",)),
+    "douyin_aweme": ("title", ("desc",)),
+    "kuaishou_video": ("title", ("desc",)),
+    "xhs_note": ("title", ("desc", "tag_list")),
+    "zhihu_content": ("title", ("desc", "content_text")),
+    "tieba_note": ("title", ("desc",)),
+    "weibo_note": (None, ("content",)),
+    "daily_news": ("title", ()),
+    "bilibili_video_comment": (None, ("content",)),
+    "douyin_aweme_comment": (None, ("content",)),
+    "kuaishou_video_comment": (None, ("content",)),
+    "weibo_note_comment": (None, ("content",)),
+    "xhs_note_comment": (None, ("content",)),
+    "zhihu_comment": (None, ("content",)),
+    "tieba_comment": (None, ("content",)),
 }
 
 # --- 2. 核心客户端与专用工具集 ---
@@ -209,6 +230,41 @@ class MediaCrawlerDB:
                     except (ValueError, TypeError): engagement[key] = 0
                     break
         return engagement
+
+    @staticmethod
+    def _clean_text(value: Any) -> str:
+        return "" if value is None else str(value).strip()
+
+    @classmethod
+    def _extract_text_fields(
+        cls,
+        row: Dict[str, Any],
+        title_field: Optional[str],
+        content_fields: Sequence[str],
+    ) -> Tuple[str, str, str]:
+        title = cls._clean_text(row.get(title_field)) if title_field else ""
+        body_parts: List[str] = []
+        seen = set()
+        for field_name in content_fields:
+            value = cls._clean_text(row.get(field_name))
+            if not value or value in seen:
+                continue
+            seen.add(value)
+            body_parts.append(value)
+        content = "\n".join(body_parts) or title
+        return title, content, title or content
+
+    @classmethod
+    def _extract_table_text(
+        cls,
+        row: Dict[str, Any],
+        table: str,
+    ) -> Tuple[str, str, str]:
+        title_field, content_fields = TABLE_TEXT_FIELDS.get(
+            table,
+            (None, ("content",)),
+        )
+        return cls._extract_text_fields(row, title_field, content_fields)
 
     def search_hot_content(
         self,
