@@ -93,6 +93,56 @@ def test_realtime_zhihu_parent_keeps_title_and_body_for_evidence():
     )
 
     parent = next(item for item in response.results if item.content_type == "content")
-    assert "小米汽车体验" in parent.title_or_content
-    assert "车主正文中的具体体验" in parent.title_or_content
+    assert parent.title == "小米汽车体验"
+    assert parent.content == "车主正文中的具体体验"
+    assert parent.title_or_content == "小米汽车体验"
     assert parent.publish_time is not None
+
+
+def test_realtime_comment_keeps_body_without_manufacturing_title():
+    columns = {
+        "weibo_note": {
+            "note_id", "content", "note_url", "create_date_time",
+            "last_modify_ts", "source_keyword",
+        },
+        "weibo_note_comment": {
+            "note_id", "content", "create_date_time", "last_modify_ts",
+        },
+    }
+    db = object.__new__(MediaCrawlerDB)
+    db._get_table_columns = lambda table: columns.get(table, set())
+
+    def execute(query, params=None):
+        if "FROM `weibo_note`" in query:
+            return [{
+                "id": 1,
+                "note_id": "note-1",
+                "content": "瑞幸发布七夕联名",
+                "note_url": "https://weibo.com/1",
+                "create_date_time": "2026-08-20 10:00:00",
+                "last_modify_ts": 1787191200000,
+                "source_keyword": "瑞幸",
+            }]
+        if "FROM `weibo_note_comment`" in query:
+            return [{
+                "id": 2,
+                "note_id": "note-1",
+                "content": "包装好看，甜度偏高",
+                "create_date_time": "2026-08-20 10:10:00",
+                "last_modify_ts": 1787191800000,
+            }]
+        return []
+
+    db._execute_query = execute
+    response = db.search_topic_realtime(
+        topic="瑞幸",
+        crawl_started_at="2026-08-20T09:59:00",
+        crawl_finished_at="2026-08-20T10:20:00",
+        crawl_keywords=["瑞幸"],
+        platforms=["wb"],
+    )
+
+    comment = next(item for item in response.results if item.content_type == "comment")
+    assert comment.title == ""
+    assert comment.content == "包装好看，甜度偏高"
+    assert comment.title_or_content == "包装好看，甜度偏高"

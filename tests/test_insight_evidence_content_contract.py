@@ -119,3 +119,56 @@ def test_global_search_omits_missing_optional_topic_columns():
     assert "`content_text` LIKE" in query or '"content_text" LIKE' in query
     assert "`desc` LIKE" not in query
     assert '"desc" LIKE' not in query
+
+
+def test_hot_content_projects_and_preserves_title_and_body_columns():
+    db = object.__new__(MediaCrawlerDB)
+    db._get_table_columns = lambda table: set()
+    captured = {}
+
+    def execute(query, params=None):
+        captured["query"] = query
+        return [{
+            "p": "xhs",
+            "t": "note",
+            "title": "瑞幸联名新品",
+            "content_primary": "用户评价正文",
+            "content_secondary": "七夕 联名",
+            "author": "用户乙",
+            "url": "https://www.xiaohongshu.com/explore/1",
+            "ts": 1787500000000,
+            "hotness_score": 12.0,
+            "source_keyword": "瑞幸 新品",
+            "tbl": "xhs_note",
+        }]
+
+    db._execute_query = execute
+    response = db.search_hot_content(limit=1)
+    result = response.results[0]
+
+    assert "content_primary" in captured["query"]
+    assert "content_secondary" in captured["query"]
+    assert result.title == "瑞幸联名新品"
+    assert result.content == "用户评价正文\n七夕 联名"
+    assert result.title_or_content == "瑞幸联名新品"
+
+
+def test_comment_search_stores_comment_as_body_without_fake_title():
+    db = object.__new__(MediaCrawlerDB)
+    db._get_table_columns = lambda table: {
+        "content", "nickname", "create_time", "like_count"
+    }
+    db._execute_query = lambda query, params=None: [{
+        "platform": "weibo",
+        "content": "这次联名口味清爽",
+        "author": "用户丙",
+        "ts": "2026-08-20 12:00:00",
+        "likes": "3",
+        "source_table": "weibo_note_comment",
+    }]
+
+    result = db.get_comments_for_topic("瑞幸", limit=1).results[0]
+
+    assert result.title == ""
+    assert result.content == "这次联名口味清爽"
+    assert result.title_or_content == "这次联名口味清爽"

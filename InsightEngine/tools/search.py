@@ -306,6 +306,14 @@ class MediaCrawlerDB:
             'kuaishou_video': f"(COALESCE(CAST(liked_count AS UNSIGNED), 0) * {self.W_LIKE} + COALESCE(CAST(viewd_count AS DECIMAL(20,2)), 0) * {self.W_VIEW})",
             'zhihu_content':  f"(COALESCE(CAST(voteup_count AS UNSIGNED), 0) * {self.W_LIKE} + COALESCE(CAST(comment_count AS UNSIGNED), 0) * {self.W_COMMENT})",
         }
+        hot_text_fields = {
+            "bilibili_video": ("title", "desc", None),
+            "douyin_aweme": ("title", "desc", None),
+            "weibo_note": (None, "content", None),
+            "xhs_note": ("title", "desc", "tag_list"),
+            "kuaishou_video": ("title", "desc", None),
+            "zhihu_content": ("title", "desc", "content_text"),
+        }
 
         all_queries, params = [], []
         for table, formula in hotness_formulas.items():
@@ -317,13 +325,37 @@ class MediaCrawlerDB:
             else: time_filter_sql, time_filter_param = "`create_time` >= %s", str(int(start_time.timestamp()))
 
             content_type = 'note' if table in ['weibo_note', 'xhs_note'] else 'content' if table == 'zhihu_content' else 'video'
-            query_template = "SELECT '{platform}' as p, '{type}' as t, {title} as title, {author} as author, {url} as url, {ts} as ts, {formula} as hotness_score, source_keyword, '{tbl}' as tbl FROM `{tbl}` WHERE {time_filter}"
+            query_template = (
+                "SELECT '{platform}' AS p, '{type}' AS t, "
+                "{title} AS title, {content_primary} AS content_primary, "
+                "{content_secondary} AS content_secondary, {author} AS author, "
+                "{url} AS url, {ts} AS ts, {formula} AS hotness_score, "
+                "{source_keyword} AS source_keyword, '{tbl}' AS tbl "
+                "FROM `{tbl}` WHERE {time_filter}"
+            )
             
-            field_subs = {'platform': table.split('_')[0], 'type': content_type, 'title': 'title', 'author': 'nickname', 'url': 'video_url', 'ts': 'create_time', 'formula': formula, 'tbl': table, 'time_filter': time_filter_sql}
-            if table == 'weibo_note': field_subs.update({'title': 'content', 'url': 'note_url', 'ts': 'create_date_time'})
+            field_subs = {'platform': table.split('_')[0], 'type': content_type, 'author': 'nickname', 'url': 'video_url', 'ts': 'create_time', 'formula': formula, 'tbl': table, 'time_filter': time_filter_sql}
+            if table == 'weibo_note': field_subs.update({'url': 'note_url', 'ts': 'create_date_time'})
             elif table == 'xhs_note': field_subs.update({'ts': 'time', 'url': 'note_url'})
             elif table == 'zhihu_content': field_subs.update({'author': 'user_nickname', 'url': 'content_url', 'ts': 'created_time'})
             elif table == 'douyin_aweme': field_subs.update({'url': 'aweme_url'})
+
+            columns = set(self._get_table_columns(table))
+
+            def text_projection(field_name: Optional[str]) -> str:
+                if field_name is None:
+                    return "NULL"
+                if columns and field_name not in columns:
+                    return "NULL"
+                return f"`{field_name}`"
+
+            title_field, primary_field, secondary_field = hot_text_fields[table]
+            field_subs.update({
+                "title": text_projection(title_field),
+                "content_primary": text_projection(primary_field),
+                "content_secondary": text_projection(secondary_field),
+                "source_keyword": text_projection("source_keyword"),
+            })
 
             all_queries.append(query_template.format(**field_subs))
             params.append(time_filter_param)
@@ -331,7 +363,27 @@ class MediaCrawlerDB:
         final_query = f"({' ) UNION ALL ( '.join(all_queries)}) ORDER BY hotness_score DESC LIMIT %s"
         raw_results = self._execute_query(final_query, tuple(params) + (limit,))
 
-        formatted_results = [QueryResult(platform=r['p'], content_type=r['t'], title_or_content=r['title'], author_nickname=r.get('author'), url=r['url'], publish_time=self._to_datetime(r['ts']), engagement=self._extract_engagement(r), hotness_score=r.get('hotness_score', 0.0), source_keyword=r.get('source_keyword'), source_table=r['tbl']) for r in raw_results]
+        formatted_results = []
+        for row in raw_results:
+            title, body, display_text = self._extract_text_fields(
+                row,
+                "title",
+                ("content_primary", "content_secondary"),
+            )
+            formatted_results.append(QueryResult(
+                platform=row["p"],
+                content_type=row["t"],
+                title_or_content=display_text,
+                title=title,
+                content=body,
+                author_nickname=row.get("author"),
+                url=row.get("url"),
+                publish_time=self._to_datetime(row.get("ts")),
+                engagement=self._extract_engagement(row),
+                hotness_score=row.get("hotness_score", 0.0),
+                source_keyword=row.get("source_keyword"),
+                source_table=row["tbl"],
+            ))
         return DBResponse("search_hot_content", params_for_log, results=formatted_results, results_count=len(formatted_results))    
 
     def _wrap_query_field_with_dialect(self, field: str) -> str:
@@ -681,21 +733,13 @@ class MediaCrawlerDB:
                     continue
                 parent_id_key = str(parent_id)
                 parent_by_id[parent_id_key] = row
-                title = str(row.get("title") or "").strip()
-                body = str(
-                    row.get("content_text")
-                    or row.get("desc")
-                    or row.get("content")
-                    or ""
-                ).strip()
-                if title and body and title != body:
-                    content = f"{title}\n{body}"
-                else:
-                    content = title or body
+                title, body, display_text = self._extract_table_text(row, parent_table)
                 results.append(QueryResult(
                     platform=config["result_platform"],
                     content_type=config["content_type"],
-                    title_or_content=content,
+                    title_or_content=display_text,
+                    title=title,
+                    content=body,
                     author_nickname=row.get("nickname") or row.get("user_nickname") or row.get("user_name"),
                     url=row.get(config["url"]) or row.get("url"),
                     publish_time=publish_time,
@@ -763,10 +807,13 @@ class MediaCrawlerDB:
                 parent = parent_by_id.get(parent_id)
                 if parent is None:
                     continue
+                comment_body = self._clean_text(row.get("content"))
                 results.append(QueryResult(
                     platform=config["result_platform"],
                     content_type="comment",
-                    title_or_content=row.get("content") or "",
+                    title_or_content=comment_body,
+                    title="",
+                    content=comment_body,
                     author_nickname=row.get("nickname") or row.get("user_nickname") or row.get("user_name"),
                     url=parent.get(config["url"]) or parent.get("url"),
                     publish_time=self._to_datetime(row.get(config["comment_publish"])),
@@ -816,7 +863,24 @@ class MediaCrawlerDB:
         params = (search_term,) * len(comment_tables) + (limit,)
         raw_results = self._execute_query(final_query, params)
         
-        formatted = [QueryResult(platform=r['platform'], content_type='comment', title_or_content=r['content'], author_nickname=r['author'], publish_time=self._to_datetime(r['ts']), engagement={'likes': int(r['likes']) if str(r['likes']).isdigit() else 0}, source_table=r['source_table']) for r in raw_results]
+        formatted = []
+        for row in raw_results:
+            comment_body = self._clean_text(row.get("content"))
+            formatted.append(QueryResult(
+                platform=row["platform"],
+                content_type="comment",
+                title_or_content=comment_body,
+                author_nickname=row.get("author"),
+                publish_time=self._to_datetime(row.get("ts")),
+                engagement={
+                    "likes": int(row["likes"])
+                    if str(row.get("likes", "")).isdigit()
+                    else 0
+                },
+                source_table=row["source_table"],
+                title="",
+                content=comment_body,
+            ))
         return DBResponse("get_comments_for_topic", params_for_log, results=formatted, results_count=len(formatted))
 
     def search_topic_on_platform(
