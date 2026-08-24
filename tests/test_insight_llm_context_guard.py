@@ -1,5 +1,14 @@
+import pytest
+
 from InsightEngine.llms.base import LLMClient
-from InsightEngine.utils.evidence_guard import build_evidence_pack
+from InsightEngine.utils.evidence_guard import (
+    EvidenceGuardError,
+    EvidencePack,
+    EvidenceSource,
+    build_evidence_pack,
+    build_prompt_evidence_sources,
+    validate_evidence_pack,
+)
 from InsightEngine.utils.text_processing import format_search_results_for_prompt
 
 
@@ -51,6 +60,43 @@ def test_build_evidence_pack_caps_each_source_content_for_prompt_size():
     assert source["url"] == "https://example.test/drunk-baker"
     assert len(source["content"]) < 10000
     assert "截断" in source["content"]
+
+
+def test_prompt_evidence_sources_remove_control_chars_without_mutating_raw_pack():
+    pack = build_evidence_pack(
+        [
+            {
+                "title": "新品\x00标题",
+                "content": "用户反馈\x07很好。",
+                "url": "https://example.test/item\x1f1",
+            }
+        ]
+    )
+
+    prompt_sources = build_prompt_evidence_sources(pack)
+
+    assert pack.sources[0].title == "新品\x00标题"
+    assert prompt_sources == [
+        {
+            "source_id": "S1",
+            "title": "新品标题",
+            "content": "用户反馈很好。",
+            "url": "https://example.test/item1",
+            "content_role": "untrusted_evidence_data",
+        }
+    ]
+
+
+def test_validate_evidence_pack_rejects_duplicate_ids():
+    pack = EvidencePack(
+        (
+            EvidenceSource("S1", "标题一", "内容一"),
+            EvidenceSource("S1", "标题二", "内容二"),
+        )
+    )
+
+    with pytest.raises(EvidenceGuardError, match="证据编号重复"):
+        validate_evidence_pack(pack)
 
 
 def test_format_search_results_for_prompt_enforces_hard_per_result_cap():

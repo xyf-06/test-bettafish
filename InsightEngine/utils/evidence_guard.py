@@ -60,6 +60,7 @@ _NUMBER_RE = re.compile(
 _CJK_RE = re.compile(r"[\u4e00-\u9fff]")
 _ASCII_TERM_RE = re.compile(r"[A-Za-z][A-Za-z0-9_+-]{2,}")
 _MARKDOWN_PREFIX_RE = re.compile(r"^\s*(?:[-*+]\s+|>\s*|\d+[.)]\s*)+")
+_PROMPT_CONTROL_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
 
 
 def _truncate_source_field(value: str, max_chars: int) -> str:
@@ -94,6 +95,35 @@ def build_evidence_pack(
             continue
         sources.append(EvidenceSource(f"S{len(sources) + 1}", title=title, content=content, url=url))
     return EvidencePack(tuple(sources))
+
+
+def validate_evidence_pack(evidence_pack: EvidencePack) -> None:
+    if not evidence_pack.sources:
+        raise EvidenceGuardError("没有 search_history 原始证据")
+
+    source_ids = [source.source_id for source in evidence_pack.sources]
+    if len(source_ids) != len(set(source_ids)):
+        raise EvidenceGuardError("EvidencePack 证据编号重复")
+    if len(evidence_pack.by_id()) != len(evidence_pack.sources):
+        raise EvidenceGuardError("EvidencePack 证据编号映射异常")
+
+
+def _clean_prompt_field(value: str) -> str:
+    return _PROMPT_CONTROL_RE.sub("", value or "")
+
+
+def build_prompt_evidence_sources(evidence_pack: EvidencePack) -> List[Dict[str, str]]:
+    validate_evidence_pack(evidence_pack)
+    return [
+        {
+            "source_id": source.source_id,
+            "title": _clean_prompt_field(source.title),
+            "content": _clean_prompt_field(source.content),
+            "url": _clean_prompt_field(source.url),
+            "content_role": "untrusted_evidence_data",
+        }
+        for source in evidence_pack.sources
+    ]
 
 
 def merge_evidence_packs(packs: Iterable[EvidencePack], max_sources: int = 60) -> EvidencePack:
