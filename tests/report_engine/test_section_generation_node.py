@@ -13,7 +13,7 @@ from ReportEngine.nodes.section_generation_node import (
     SectionGenerationRequest,
     SectionOutcome,
 )
-from ReportEngine.report_outline import OutlineSection
+from ReportEngine.report_outline import OutlineSection, ReportOutline
 from ReportEngine.source_catalog import SourceFragment
 from ReportEngine.utils.config import Settings
 
@@ -180,6 +180,20 @@ def test_attempt_rejects_invalid_audit_values(values):
 def test_request_rejects_invalid_or_ambiguous_inputs(changes):
     with pytest.raises(ValueError):
         request(**changes)
+
+
+@pytest.mark.parametrize(
+    "source",
+    (
+        fragment("rogue"),
+        fragment("Q0"),
+        fragment("Q\u0661"),
+        fragment("Q1", engine="media"),
+    ),
+)
+def test_request_rejects_invalid_or_engine_mismatched_source_refs(source):
+    with pytest.raises(ValueError):
+        request(source_fragments=(source,))
 
 
 def test_success_preserves_metadata_and_builds_deterministic_guarded_prompt():
@@ -539,14 +553,63 @@ def test_settings_expose_frozen_generation_protocol_defaults():
     assert configured.REPORT_ENGINE_RENDERER_VERSION == "1"
 
 
-def child_request(section_id, order):
+@pytest.mark.parametrize(
+    "field,value",
+    (
+        ("REPORT_ENGINE_GENERATION_MODE", "legacy_html"),
+        ("REPORT_ENGINE_GENERATION_MODE", 999),
+        ("REPORT_ENGINE_TEMPLATE_SCHEMA_VERSION", "999"),
+        ("REPORT_ENGINE_TEMPLATE_SCHEMA_VERSION", 999),
+        ("REPORT_ENGINE_RENDERER_VERSION", "incompatible"),
+        ("REPORT_ENGINE_RENDERER_VERSION", object()),
+    ),
+)
+def test_settings_reject_incompatible_runtime_protocol_versions(field, value):
+    with pytest.raises(ValueError):
+        Settings(_env_file=None, **{field: value})
+
+
+def split_outline(**changes):
+    parent = section(
+        section_id="2.0",
+        title="Volume overview",
+        order=0,
+        parent_id=None,
+    )
+    child_one = section(
+        section_id="2.1",
+        title="Child 2.1",
+        order=1,
+        parent_id="2.0",
+    )
+    child_two = section(
+        section_id="2.2",
+        title="Child 2.2",
+        order=2,
+        parent_id="2.0",
+    )
+    values = {
+        "template_id": "brand_reputation",
+        "template_name": "Brand reputation",
+        "version": "1",
+        "sections": (parent, child_one, child_two),
+    }
+    values.update(changes)
+    return ReportOutline(**values)
+
+
+def split_parent_request(outline=None):
+    outline = outline or split_outline()
+    return request(section=outline.section("2.0"))
+
+
+def child_request(declared_section, **changes):
+    values = {
+        "section": declared_section,
+    }
+    values.update(changes)
     return request(
-        section=section(
-            section_id=section_id,
-            title="Child " + section_id,
-            order=order,
-            parent_id="2.1",
-        )
+        **values
     )
 
 
@@ -555,39 +618,44 @@ def child_payload(section_id):
 
 
 def test_declared_split_generates_exact_children_in_outline_order():
+    outline = split_outline()
+    children = tuple(child_request(item) for item in outline.children_of("2.0"))
     client = ScriptedClient(
         result("not json"),
+        result(child_payload("2.1")),
         result(child_payload("2.2")),
-        result(child_payload("2.3")),
     )
     node = SectionGenerationNode(client, max_regenerations=0)
 
     split = node.generate_or_split(
-        request(), (child_request("2.2", 2), child_request("2.3", 3))
+        split_parent_request(outline), outline, children
     )
 
     assert isinstance(split, DeclaredSplitOutcome)
-    assert split.parent_section_id == "2.1"
+    assert split.parent_section_id == "2.0"
     assert split.parent_attempts[0].error_code == "SECTION_SCHEMA_INVALID"
     assert tuple(outcome.result.section_id for outcome in split.children) == (
+        "2.1",
         "2.2",
-        "2.3",
     )
     assert "not json" not in client.calls[1][1]
     assert "not json" not in client.calls[2][1]
 
 
 def test_required_child_failure_is_rethrown_safely_without_partial_split():
+    outline = split_outline()
     client = ScriptedClient(result("bad parent"), result("bad child"))
 
     with pytest.raises(ReportEngineError) as raised:
         SectionGenerationNode(client, max_regenerations=0).generate_or_split(
-            request(), (child_request("2.2", 2),)
+            split_parent_request(outline),
+            outline,
+            tuple(child_request(item) for item in outline.children_of("2.0")),
         )
 
     assert raised.value.code == "REQUIRED_SECTION_FAILED"
     assert raised.value.details == {
-        "section_id": "2.2",
+        "section_id": "2.1",
         "last_error_code": "SECTION_SCHEMA_INVALID",
     }
     assert "bad parent" not in str(raised.value.details)
@@ -595,37 +663,107 @@ def test_required_child_failure_is_rethrown_safely_without_partial_split():
     assert raised.value.attempts[0].error_code == "SECTION_SCHEMA_INVALID"
 
 
-@pytest.mark.parametrize(
-    "children",
-    (
-        (),
-        (object(),),
-        (child_request("2.2", 2), child_request("2.2", 3)),
-        (child_request("2.3", 3), child_request("2.2", 2)),
-        (child_request("2.2", 1),),
-        (replace(child_request("2.2", 2), query="different"),),
+def invalid_split_cases():
+    outline = split_outline()
+    declared = outline.children_of("2.0")
+    exact = tuple(child_request(item) for item in declared)
+    invented = section(
+        section_id="2.99",
+        title="Invented",
+        order=99,
+        parent_id="2.0",
+    )
+    altered = replace(declared[0], evidence_facets=("invented facet",))
+    return (
+        (object(), exact),
+        (outline, ()),
+        (outline, exact[:1]),
+        (outline, exact + (child_request(invented),)),
+        (outline, tuple(reversed(exact))),
+        (outline, (child_request(altered), exact[1])),
+        (outline, (replace(exact[0], query="different"), exact[1])),
         (
-            replace(
-                child_request("2.2", 2),
-                section=replace(child_request("2.2", 2).section, parent_id="3.0"),
-            ),
+            outline,
+            (replace(exact[0], template_version="2"), exact[1]),
         ),
-    ),
-)
-def test_declared_split_rejects_missing_or_forged_child_declarations(children):
+        (
+            ReportOutline(
+                "other_template",
+                outline.template_name,
+                outline.version,
+                outline.sections,
+            ),
+            exact,
+        ),
+        (
+            ReportOutline(
+                outline.template_id,
+                outline.template_name,
+                "2",
+                outline.sections,
+            ),
+            exact,
+        ),
+    )
+
+
+@pytest.mark.parametrize("outline,children", invalid_split_cases())
+def test_declared_split_rejects_missing_or_forged_child_declarations(
+    outline, children
+):
     client = ScriptedClient(result("not json"))
     node = SectionGenerationNode(client, max_regenerations=0)
 
     with pytest.raises((ReportEngineError, ValueError)):
-        node.generate_or_split(request(), children)
+        node.generate_or_split(split_parent_request(), outline, children)
+
+
+def test_split_rejects_outline_with_altered_parent_declaration():
+    outline = split_outline()
+    altered_parent = replace(outline.section("2.0"), title="Altered parent")
+    altered_outline = ReportOutline(
+        outline.template_id,
+        outline.template_name,
+        outline.version,
+        (altered_parent,) + outline.sections[1:],
+    )
+    client = ScriptedClient(result("not json"))
+
+    with pytest.raises(ValueError):
+        SectionGenerationNode(client, max_regenerations=0).generate_or_split(
+            split_parent_request(outline),
+            altered_outline,
+            tuple(child_request(item) for item in altered_outline.children_of("2.0")),
+        )
+
+
+def test_split_without_authoritative_children_rethrows_parent_failure():
+    parent = section(
+        section_id="2.0", title="Volume overview", order=0, parent_id=None
+    )
+    outline = ReportOutline(
+        "brand_reputation", "Brand reputation", "1", (parent,)
+    )
+    client = ScriptedClient(result("not json"))
+
+    with pytest.raises(ReportEngineError) as raised:
+        SectionGenerationNode(client, max_regenerations=0).generate_or_split(
+            request(section=parent), outline, ()
+        )
+
+    assert raised.value.code == "REQUIRED_SECTION_FAILED"
+    assert raised.value.attempts[0].error_code == "SECTION_SCHEMA_INVALID"
 
 
 def test_content_filter_never_activates_declared_split():
+    outline = split_outline()
     client = ScriptedClient(error("LLM_CONTENT_FILTERED"))
 
     with pytest.raises(ReportEngineError) as raised:
         SectionGenerationNode(client).generate_or_split(
-            request(), (child_request("2.2", 2),)
+            split_parent_request(outline),
+            outline,
+            tuple(child_request(item) for item in outline.children_of("2.0")),
         )
 
     assert raised.value.code == "LLM_CONTENT_FILTERED"

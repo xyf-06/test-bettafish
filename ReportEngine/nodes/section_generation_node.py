@@ -11,7 +11,7 @@ from typing import Callable, Mapping, Optional, Tuple
 from ReportEngine.errors import ReportEngineError
 from ReportEngine.llms import LLMGenerationResult
 from ReportEngine.prompts import SYSTEM_PROMPT_SECTION_GENERATION
-from ReportEngine.report_outline import OutlineSection
+from ReportEngine.report_outline import OutlineSection, ReportOutline
 from ReportEngine.section_contracts import (
     SectionGenerationResult,
     SectionValidationContext,
@@ -24,6 +24,7 @@ from ReportEngine.validators import SectionValidator
 _DATASET_ID_RE = re.compile(r"^D[1-9]\d*$", re.ASCII)
 _SOURCE_REF_RE = re.compile(r"^[QMIF][1-9]\d*$", re.ASCII)
 _ERROR_CODE_RE = re.compile(r"^[A-Z][A-Z0-9_]*$", re.ASCII)
+_SOURCE_PREFIXES = {"query": "Q", "media": "M", "insight": "I", "forum": "F"}
 _CONTENT_RETRY_CODES = frozenset(
     (
         "LLM_OUTPUT_TRUNCATED",
@@ -113,6 +114,14 @@ class SectionGenerationRequest:
         refs = tuple(item.source_ref for item in fragments)
         if len(refs) != len(set(refs)):
             raise ValueError("source_fragments must have unique source refs")
+        if any(
+            _SOURCE_REF_RE.fullmatch(item.source_ref) is None
+            or not item.source_ref.startswith(_SOURCE_PREFIXES[item.engine])
+            for item in fragments
+        ):
+            raise ValueError(
+                "source_fragments must use valid engine-matched source refs"
+            )
         dataset_ids = _strict_string_tuple(
             self.allowed_dataset_ids, "allowed_dataset_ids", _DATASET_ID_RE
         )
@@ -319,11 +328,13 @@ class SectionGenerationNode:
             request.section.section_id, last_error_code, attempts
         )
 
-    def generate_or_split(self, request, declared_child_requests):
+    def generate_or_split(self, request, outline, declared_child_requests):
+        children = self._validate_children(
+            request, outline, declared_child_requests
+        )
         try:
             return self.generate(request)
         except _RequiredSectionFailure as parent_failure:
-            children = self._validate_children(request, declared_child_requests)
             if not children:
                 raise parent_failure
             outcomes = []
@@ -517,7 +528,23 @@ class SectionGenerationNode:
         )
 
     @staticmethod
-    def _validate_children(parent, declared_child_requests):
+    def _validate_children(parent, outline, declared_child_requests):
+        if type(parent) is not SectionGenerationRequest:
+            raise ValueError("split parent must be a SectionGenerationRequest")
+        if type(outline) is not ReportOutline:
+            raise ValueError("outline must be a ReportOutline")
+        if (
+            outline.template_id != parent.template_id
+            or outline.version != parent.template_version
+        ):
+            raise ValueError("outline identity does not match the parent request")
+        try:
+            declared_parent = outline.section(parent.section.section_id)
+        except KeyError as exc:
+            raise ValueError("outline does not contain the parent section") from exc
+        if declared_parent != parent.section:
+            raise ValueError("parent section does not match the outline declaration")
+        authoritative = outline.children_of(parent.section.section_id)
         if isinstance(declared_child_requests, (str, bytes, bytearray)):
             raise ValueError("declared_child_requests must be requests")
         try:
@@ -526,24 +553,19 @@ class SectionGenerationNode:
             raise ValueError("declared_child_requests must be requests") from exc
         if not all(type(child) is SectionGenerationRequest for child in children):
             raise ValueError("declared children must be SectionGenerationRequests")
-        ids = tuple(child.section.section_id for child in children)
-        orders = tuple(child.section.order for child in children)
-        if len(ids) != len(set(ids)):
-            raise ValueError("declared child section IDs must be unique")
-        if any(
-            child.section.parent_id != parent.section.section_id
-            or child.query != parent.query
-            or child.template_id != parent.template_id
-            or child.template_version != parent.template_version
-            for child in children
-        ):
-            raise ValueError("declared child identity does not match the parent request")
-        if (
-            orders
-            and orders[0] <= parent.section.order
-            or any(left >= right for left, right in zip(orders, orders[1:]))
-        ):
-            raise ValueError("declared child outline order must be strictly increasing")
+        if len(children) != len(authoritative):
+            raise ValueError("declared children must exactly match outline children")
+        for child, declared_section in zip(children, authoritative):
+            if (
+                child.section != declared_section
+                or child.section.parent_id != parent.section.section_id
+                or child.query != parent.query
+                or child.template_id != parent.template_id
+                or child.template_version != parent.template_version
+            ):
+                raise ValueError(
+                    "declared children must exactly match outline declarations"
+                )
         return children
 
 
