@@ -62,36 +62,27 @@ def _valid_scalar(value: Any, field_name: str) -> str:
 def _freeze_strings(
     value: Any, field_name: str, *, nonempty: bool = False
 ) -> Tuple[str, ...]:
-    if isinstance(value, (str, bytes, bytearray)):
-        raise ValueError("VerifiedDataset {} must be an iterable of strings".format(field_name))
-    try:
-        values = tuple(value)
-    except TypeError as exc:
+    if type(value) not in (list, tuple):
         raise ValueError(
-            "VerifiedDataset {} must be an iterable of strings".format(field_name)
-        ) from exc
+            "VerifiedDataset {} must be a list or tuple of strings".format(field_name)
+        )
+    values = tuple(value)
     if nonempty and not values:
         raise ValueError("VerifiedDataset {} must not be empty".format(field_name))
     return tuple(_valid_scalar(item, field_name) for item in values)
 
 
 def _freeze_rows(value: Any) -> Tuple[Tuple[str, str], ...]:
-    if isinstance(value, (str, bytes, bytearray)):
-        raise ValueError("VerifiedDataset rows must be an iterable of rows")
-    try:
-        raw_rows = tuple(value)
-    except TypeError as exc:
-        raise ValueError("VerifiedDataset rows must be an iterable of rows") from exc
+    if type(value) not in (list, tuple):
+        raise ValueError("VerifiedDataset rows must be a list or tuple")
+    raw_rows = tuple(value)
     if len(raw_rows) < 2:
         raise ValueError("VerifiedDataset rows must contain at least two rows")
     rows = []
     for raw_row in raw_rows:
-        if isinstance(raw_row, (str, bytes, bytearray)):
-            raise ValueError("VerifiedDataset rows must contain two-cell rows")
-        try:
-            row = tuple(raw_row)
-        except TypeError as exc:
-            raise ValueError("VerifiedDataset rows must contain two-cell rows") from exc
+        if type(raw_row) not in (list, tuple):
+            raise ValueError("VerifiedDataset rows must contain list or tuple rows")
+        row = tuple(raw_row)
         if len(row) != 2:
             raise ValueError("VerifiedDataset rows must contain two-cell rows")
         rows.append(
@@ -104,12 +95,9 @@ def _freeze_rows(value: Any) -> Tuple[Tuple[str, str], ...]:
 
 
 def _freeze_values(value: Any) -> Tuple[float, ...]:
-    if isinstance(value, (str, bytes, bytearray)):
-        raise ValueError("VerifiedDataset values must be an iterable of numbers")
-    try:
-        raw_values = tuple(value)
-    except TypeError as exc:
-        raise ValueError("VerifiedDataset values must be an iterable of numbers") from exc
+    if type(value) not in (list, tuple):
+        raise ValueError("VerifiedDataset values must be a list or tuple of numbers")
+    raw_values = tuple(value)
     values = []
     for raw_value in raw_values:
         if type(raw_value) not in (int, float):
@@ -223,7 +211,10 @@ class VerifiedDataset:
         ):
             raise ValueError("VerifiedDataset source_refs are invalid")
         object.__setattr__(self, "source_refs", source_refs)
-        if self.extraction_method not in _EXTRACTION_METHODS:
+        if (
+            type(self.extraction_method) is not str
+            or self.extraction_method not in _EXTRACTION_METHODS
+        ):
             raise ValueError("VerifiedDataset extraction_method is invalid")
         if self.unit == "%" and abs(
             sum((Decimal(str(value)) for value in values), Decimal("0"))
@@ -290,12 +281,9 @@ class VerifiedDatasetRegistry:
     _columns: Mapping[str, frozenset] = field(init=False, repr=False, compare=False)
 
     def __post_init__(self) -> None:
-        if isinstance(self.datasets, (str, bytes, bytearray)):
-            raise ValueError("VerifiedDatasetRegistry datasets must be an iterable")
-        try:
-            datasets = tuple(self.datasets)
-        except TypeError as exc:
-            raise ValueError("VerifiedDatasetRegistry datasets must be an iterable") from exc
+        if type(self.datasets) not in (list, tuple):
+            raise ValueError("VerifiedDatasetRegistry datasets must be a list or tuple")
+        datasets = tuple(self.datasets)
         if any(type(dataset) is not VerifiedDataset for dataset in datasets):
             raise ValueError("VerifiedDatasetRegistry datasets must be VerifiedDatasets")
         identities = set()
@@ -412,6 +400,8 @@ def _split_table_row(line: str) -> Tuple[str, str]:
 
 
 def _table_candidate(fragment: SourceFragment) -> Optional[_DatasetCandidate]:
+    if type(fragment) is not SourceFragment or type(fragment.content) is not str:
+        return None
     try:
         content = fragment.content.strip()
         lines = tuple(content.splitlines())
@@ -459,12 +449,9 @@ def _table_candidate(fragment: SourceFragment) -> Optional[_DatasetCandidate]:
 def _structured_candidates(
     records: Iterable[Mapping[str, Any]], catalog: ReportSourceCatalog
 ) -> Tuple[_DatasetCandidate, ...]:
-    if isinstance(records, (str, bytes, bytearray, Mapping)):
-        raise ValueError("structured records must be a non-mapping iterable")
-    try:
-        record_values = tuple(records)
-    except TypeError as exc:
-        raise ValueError("structured records must be a non-mapping iterable") from exc
+    if type(records) not in (list, tuple):
+        raise ValueError("structured records must be a list or tuple")
+    record_values = tuple(records)
     known_refs = frozenset(fragment.source_ref for fragment in catalog.fragments)
     candidates = []
     for record in record_values:
@@ -486,7 +473,12 @@ def _decimal_display(value: float) -> str:
 def _structured_candidate(
     record: Any, known_refs: frozenset
 ) -> Optional[_DatasetCandidate]:
-    if not isinstance(record, Mapping) or set(record) != _STRUCTURED_KEYS:
+    if type(record) is not dict:
+        return None
+    keys = tuple(record.keys())
+    if any(type(key) is not str for key in keys):
+        return None
+    if frozenset(keys) != _STRUCTURED_KEYS:
         return None
     try:
         title = _valid_scalar(record["title"], "title")
@@ -516,7 +508,7 @@ def _structured_candidate(
         )
         _candidate_dataset(candidate, "D1")
         return candidate
-    except (KeyError, TypeError, ValueError, OverflowError):
+    except (ValueError, OverflowError):
         return None
 
 

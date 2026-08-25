@@ -1,5 +1,6 @@
 import hashlib
 import json
+from collections.abc import Mapping
 from dataclasses import FrozenInstanceError, replace
 
 import pytest
@@ -186,10 +187,67 @@ def test_structured_records_are_exact_filtered_and_deterministically_rendered():
     assert dataset.source_refs == ("Q1",)
 
 
-@pytest.mark.parametrize("records", (None, "records", b"records", {"title": "x"}, 3))
-def test_structured_container_must_be_a_non_mapping_iterable(records):
+@pytest.mark.parametrize(
+    "records",
+    (
+        None,
+        "records",
+        b"records",
+        {"title": "x"},
+        3,
+        set(),
+        (record for record in ()),
+    ),
+)
+def test_structured_container_must_be_an_exact_list_or_tuple(records):
     with pytest.raises(ValueError):
         VerifiedDatasetRegistry.from_structured(records, catalog_for_query("trusted"))
+
+
+def test_structured_records_reject_mapping_subclasses_without_calling_them():
+    class HostileMapping(Mapping):
+        def __getitem__(self, key):
+            raise AssertionError("mapping item access must not run")
+
+        def __iter__(self):
+            raise AssertionError("mapping iteration must not run")
+
+        def __len__(self):
+            raise AssertionError("mapping length must not run")
+
+    registry = VerifiedDatasetRegistry.from_structured(
+        (HostileMapping(), structured_record()), catalog_for_query("trusted")
+    )
+
+    assert len(registry.all()) == 1
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    (
+        ("labels", {"East", "West"}),
+        ("values", {12, 8.5}),
+        ("source_refs", {"Q1"}),
+    ),
+)
+def test_structured_records_reject_unordered_inner_collections(field, value):
+    record = structured_record(**{field: value})
+
+    assert VerifiedDatasetRegistry.from_structured(
+        (record,), catalog_for_query("trusted")
+    ).all() == ()
+
+
+def test_structured_records_reject_collection_subclasses_without_iterating_them():
+    class HostileList(list):
+        def __iter__(self):
+            raise AssertionError("collection iteration must not run")
+
+    record = structured_record(labels=HostileList(("East", "West")))
+
+    assert VerifiedDatasetRegistry.from_structured(
+        (record,), catalog_for_query("trusted")
+    ).all() == ()
 
 
 def test_combined_build_orders_then_deduplicates_exact_identity_only():
@@ -282,6 +340,57 @@ def test_string_subclasses_cannot_override_strict_scalar_validation():
     assert VerifiedDatasetRegistry.from_structured(
         (record,), catalog_for_query("trusted")
     ).all() == ()
+
+
+def test_table_content_subclasses_are_skipped_without_calling_overrides():
+    class HostileTable(str):
+        def strip(self, *args, **kwargs):
+            raise AssertionError("table string methods must not run")
+
+        def splitlines(self, *args, **kwargs):
+            raise AssertionError("table string methods must not run")
+
+    catalog = catalog_for_query("ordinary source text")
+    object.__setattr__(
+        catalog.fragments[0],
+        "content",
+        HostileTable(
+            "| Label | Count (items) |\n|---|---|\n| A | 1 |\n| B | 2 |"
+        ),
+    )
+
+    assert VerifiedDatasetRegistry.from_catalog(catalog).all() == ()
+
+
+def test_extraction_method_subclasses_are_rejected_before_membership():
+    class HostileExtraction(str):
+        def __hash__(self):
+            raise AssertionError("extraction method hashing must not run")
+
+    dataset = VerifiedDatasetRegistry.from_structured(
+        (structured_record(),), catalog_for_query("trusted")
+    ).get("D1")
+
+    with pytest.raises(ValueError):
+        replace(dataset, extraction_method=HostileExtraction("upstream_structured"))
+
+
+def test_direct_dataset_rejects_unordered_tuple_field_inputs():
+    dataset = VerifiedDatasetRegistry.from_structured(
+        (structured_record(),), catalog_for_query("trusted")
+    ).get("D1")
+
+    with pytest.raises(ValueError):
+        replace(dataset, source_refs={"Q1"})
+
+
+def test_direct_registry_rejects_collection_subclasses_without_iterating_them():
+    class HostileDatasets(list):
+        def __iter__(self):
+            raise AssertionError("registry input iteration must not run")
+
+    with pytest.raises(ValueError):
+        VerifiedDatasetRegistry(HostileDatasets())
 
 
 def test_catalog_arguments_are_exact_and_structured_refs_cannot_be_forged():
