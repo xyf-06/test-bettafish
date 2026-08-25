@@ -24,6 +24,13 @@ class Settings(BaseSettings):
     LOG_FILE: str = Field("logs/report.log", description="日志输出文件")
     ENABLE_PDF_EXPORT: bool = Field(True, description="是否允许导出PDF")
     CHART_STYLE: str = Field("modern", description="图表样式：modern/classic/")
+    REPORT_ENGINE_GENERATION_MODE: str = Field("structured_sections")
+    REPORT_ENGINE_SECTION_INPUT_TOKEN_LIMIT: int = Field(12000, gt=0)
+    REPORT_ENGINE_SECTION_OUTPUT_TOKEN_LIMIT: int = Field(4096, gt=0)
+    REPORT_ENGINE_SECTION_MAX_REGENERATIONS: int = Field(2, ge=0, le=3)
+    REPORT_ENGINE_SECTION_MAX_NETWORK_RETRIES: int = Field(2, ge=0, le=3)
+    REPORT_ENGINE_TEMPLATE_SCHEMA_VERSION: str = Field("1")
+    REPORT_ENGINE_RENDERER_VERSION: str = Field("1")
 
     class Config:
         env_file = ".env"

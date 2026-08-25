@@ -6,10 +6,22 @@ Report Engine节点处理模块
 from .base_node import BaseNode, StateMutationNode
 from .template_selection_node import TemplateSelectionNode
 from .html_generation_node import HTMLGenerationNode
+from .section_generation_node import (
+    DeclaredSplitOutcome,
+    SectionAttempt,
+    SectionGenerationNode,
+    SectionGenerationRequest,
+    SectionOutcome,
+)
 
 __all__ = [
     "BaseNode",
     "StateMutationNode", 
     "TemplateSelectionNode",
-    "HTMLGenerationNode"
+    "HTMLGenerationNode",
+    "DeclaredSplitOutcome",
+    "SectionAttempt",
+    "SectionGenerationNode",
+    "SectionGenerationRequest",
+    "SectionOutcome",
 ]
