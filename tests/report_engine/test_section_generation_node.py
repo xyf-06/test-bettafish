@@ -443,6 +443,51 @@ def test_invalid_llm_client_return_is_one_call_nonretryable_runtime_failure():
     assert raised.value.attempts[0].error_code == "RUNTIME_FAILURE"
 
 
+@pytest.mark.parametrize(
+    "changes,untrusted",
+    (
+        ({"text": ["MALFORMED_TEXT_SECRET"]}, "MALFORMED_TEXT_SECRET"),
+        ({"finish_reason": ["MALFORMED_FINISH_SECRET"]}, "MALFORMED_FINISH_SECRET"),
+        ({"finish_reason": "length"}, "length"),
+        ({"input_tokens": -1}, "-1"),
+        ({"input_tokens": True}, "True"),
+        ({"input_tokens": ["MALFORMED_TOKEN_SECRET"]}, "MALFORMED_TOKEN_SECRET"),
+        ({"output_tokens": -1}, "-1"),
+        ({"output_tokens": False}, "False"),
+        ({"request_id": "bad request"}, "bad request"),
+        ({"request_id": "bad\nrequest"}, "bad\nrequest"),
+        ({"request_id": "R" * 257}, "R" * 257),
+        ({"request_id": "请求"}, "请求"),
+    ),
+)
+def test_malformed_generation_result_is_safe_one_call_runtime_failure(
+    changes, untrusted, caplog
+):
+    client = ScriptedClient(result(**changes), result())
+
+    with caplog.at_level(logging.WARNING), pytest.raises(ReportEngineError) as raised:
+        SectionGenerationNode(client, max_regenerations=3).generate(request())
+
+    public = raised.value
+    assert public.code == "RUNTIME_FAILURE"
+    assert public.retryable is False
+    assert public.details == {
+        "content_attempt": 1,
+        "network_attempts": 1,
+    }
+    assert public.__cause__ is None
+    assert public.__context__ is None
+    assert len(client.calls) == 1
+    assert len(public.attempts) == 1
+    attempt = public.attempts[0]
+    assert attempt.finish_reason is None
+    assert attempt.input_tokens is None
+    assert attempt.output_tokens is None
+    assert attempt.request_id is None
+    exposed = " ".join((str(public), repr(public.details), caplog.text))
+    assert untrusted not in exposed
+
+
 def test_arbitrary_llm_client_exception_is_chainless_runtime_failure():
     secret = "RAW_CLIENT_EXCEPTION_SECRET"
     upstream = RuntimeError(secret)
@@ -844,7 +889,7 @@ def test_required_child_failure_is_rethrown_safely_without_partial_split():
     assert raised.value.code == "REQUIRED_SECTION_FAILED"
     assert raised.value.details == {
         "section_id": "2.1",
-        "last_error_code": "SECTION_SCHEMA_INVALID",
+        "cause_code": "REQUIRED_SECTION_FAILED",
         "parent_section_id": "2.0",
         "parent_attempt_count": 1,
         "completed_child_count": 0,
@@ -873,7 +918,7 @@ def test_second_child_failure_preserves_frozen_aggregate_split_audit():
     assert public.code == "REQUIRED_SECTION_FAILED"
     assert public.details == {
         "section_id": "2.2",
-        "last_error_code": "SECTION_SCHEMA_INVALID",
+        "cause_code": "REQUIRED_SECTION_FAILED",
         "parent_section_id": "2.0",
         "parent_attempt_count": 1,
         "completed_child_count": 1,
@@ -893,6 +938,81 @@ def test_second_child_failure_preserves_frozen_aggregate_split_audit():
     assert "candidate" not in audit.__dataclass_fields__
     with pytest.raises(FrozenInstanceError):
         audit.failed_child_section_id = "2.3"
+
+
+def terminal_child_failure_cases():
+    return (
+        (
+            (error("LLM_CONTENT_FILTERED"),),
+            "LLM_CONTENT_FILTERED",
+            3,
+        ),
+        (
+            (
+                error(
+                    "LLM_STREAM_INCOMPLETE",
+                    False,
+                    {"status_code": 400, "candidate": "NETWORK_SECRET"},
+                ),
+            ),
+            "LLM_STREAM_INCOMPLETE",
+            3,
+        ),
+        (
+            (
+                error("LLM_STREAM_INCOMPLETE", True, {"status_code": 503}),
+                error("LLM_STREAM_INCOMPLETE", True, {"status_code": 503}),
+            ),
+            "LLM_STREAM_INCOMPLETE",
+            4,
+        ),
+        (({"invalid": "RUNTIME_SECRET"},), "RUNTIME_FAILURE", 3),
+    )
+
+
+@pytest.mark.parametrize(
+    "terminal_responses,cause_code,expected_calls", terminal_child_failure_cases()
+)
+def test_all_terminal_child_errors_preserve_aggregate_split_audit(
+    terminal_responses, cause_code, expected_calls
+):
+    outline = split_outline()
+    children = tuple(child_request(item) for item in outline.children_of("2.0"))
+    client = ScriptedClient(
+        result("bad parent"),
+        result(child_payload("2.1")),
+        *terminal_responses,
+    )
+
+    with pytest.raises(ReportEngineError) as raised:
+        SectionGenerationNode(
+            client, max_regenerations=0, network_max_retries=1
+        ).generate_or_split(split_parent_request(outline), outline, children)
+
+    public = raised.value
+    assert public.code == "REQUIRED_SECTION_FAILED"
+    assert public.retryable is False
+    assert public.details == {
+        "section_id": "2.2",
+        "cause_code": cause_code,
+        "parent_section_id": "2.0",
+        "parent_attempt_count": 1,
+        "completed_child_count": 1,
+        "failed_child_attempt_count": 1,
+    }
+    assert public.__cause__ is None
+    assert public.__context__ is None
+    assert len(client.calls) == expected_calls
+    audit = public.split_audit
+    assert audit.parent_attempts[0].error_code == "SECTION_SCHEMA_INVALID"
+    assert tuple(item.result.section_id for item in audit.completed_children) == (
+        "2.1",
+    )
+    assert audit.failed_child_section_id == "2.2"
+    assert audit.failed_child_attempts[0].error_code == cause_code
+    assert "candidate" not in repr(public.details)
+    assert "NETWORK_SECRET" not in repr(public.details)
+    assert "RUNTIME_SECRET" not in repr(public.details)
 
 
 def invalid_split_cases():

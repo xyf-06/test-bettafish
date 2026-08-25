@@ -25,6 +25,7 @@ _DATASET_ID_RE = re.compile(r"^D[1-9]\d*$", re.ASCII)
 _SECTION_ID_RE = re.compile(r"^[1-9]\d*\.(?:0|[1-9]\d*)$", re.ASCII)
 _SOURCE_REF_RE = re.compile(r"^[QMIF][1-9]\d*$", re.ASCII)
 _ERROR_CODE_RE = re.compile(r"^[A-Z][A-Z0-9_]*$", re.ASCII)
+_REQUEST_ID_RE = re.compile(r"^[A-Za-z0-9._:-]{1,256}$", re.ASCII)
 _SOURCE_PREFIXES = {"query": "Q", "media": "M", "insight": "I", "forum": "F"}
 _FINISH_REASONS = frozenset(
     (None, "stop", "length", "content_filter", "tool_calls", "function_call")
@@ -475,12 +476,31 @@ class SectionGenerationNode:
         outcomes = []
         for child in children:
             failed_attempts = None
-            last_error_code = None
+            cause_code = None
             try:
                 outcomes.append(self.generate(child))
-            except _RequiredSectionFailure as child_failure:
-                failed_attempts = child_failure.attempts
-                last_error_code = child_failure.details["last_error_code"]
+            except ReportEngineError as child_failure:
+                cause_code = _safe_error_code(child_failure.code)
+                candidate_attempts = getattr(child_failure, "attempts", None)
+                if (
+                    isinstance(candidate_attempts, tuple)
+                    and candidate_attempts
+                    and all(
+                        type(item) is SectionAttempt for item in candidate_attempts
+                    )
+                ):
+                    failed_attempts = candidate_attempts
+            if cause_code is not None and failed_attempts is None:
+                fallback_error = ReportEngineError(cause_code, retryable=False)
+                failed_attempts = (
+                    self._attempt(
+                        1,
+                        0,
+                        child.source_fragments,
+                        None,
+                        fallback_error,
+                    ),
+                )
             if failed_attempts is not None:
                 split_audit = DeclaredSplitFailureAudit(
                     parent_section_id=request.section.section_id,
@@ -494,7 +514,7 @@ class SectionGenerationNode:
                     retryable=False,
                     details={
                         "section_id": child.section.section_id,
-                        "last_error_code": last_error_code,
+                        "cause_code": cause_code,
                         "parent_section_id": request.section.section_id,
                         "parent_attempt_count": len(parent_attempts),
                         "completed_child_count": len(outcomes),
@@ -529,8 +549,12 @@ class SectionGenerationNode:
                 unexpected_client_failure = True
 
             if upstream_error is None:
-                if not unexpected_client_failure and type(generation) is LLMGenerationResult:
+                if (
+                    not unexpected_client_failure
+                    and _is_valid_generation_result(generation)
+                ):
                     return generation, network_attempts
+                generation = None
                 safe_error = ReportEngineError(
                     "RUNTIME_FAILURE",
                     retryable=False,
@@ -853,6 +877,30 @@ def _safe_error_details(details):
         if type(value) is int and value >= 0:
             safe[field_name] = value
     return safe
+
+
+def _safe_error_code(code):
+    if (
+        type(code) is str
+        and len(code) <= _AUDIT_SCALAR_LIMIT
+        and _ERROR_CODE_RE.fullmatch(code) is not None
+    ):
+        return code
+    return "RUNTIME_FAILURE"
+
+
+def _is_valid_generation_result(generation):
+    if type(generation) is not LLMGenerationResult or type(generation.text) is not str:
+        return False
+    if generation.finish_reason is not None and generation.finish_reason != "stop":
+        return False
+    for value in (generation.input_tokens, generation.output_tokens):
+        if value is not None and (type(value) is not int or value < 0):
+            return False
+    return generation.request_id is None or (
+        type(generation.request_id) is str
+        and _REQUEST_ID_RE.fullmatch(generation.request_id) is not None
+    )
 
 
 def _is_safe_audit_scalar(value):
