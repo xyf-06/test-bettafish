@@ -1,11 +1,11 @@
 import hashlib
-from dataclasses import FrozenInstanceError
+from dataclasses import FrozenInstanceError, replace
 
 import pytest
 
-from InsightEngine.utils.query_contract import QueryContractAmbiguousError
+from InsightEngine.utils.query_contract import QueryContract, QueryContractAmbiguousError
 from ReportEngine.input_contracts import ReportInputBundle, SourceDocument
-from ReportEngine.source_catalog import ReportSourceCatalog, SourceFragment
+from ReportEngine.source_catalog import ReportSourceCatalog, SourceFragment, _catalog_digest
 
 
 class LegacyReport:
@@ -80,6 +80,25 @@ def test_legacy_ambiguous_query_contract_is_propagated_without_fallback():
         ReportInputBundle.from_legacy("x", ["q", "m", "i"], "", "brief")
 
 
+def test_bundle_rejects_query_contract_for_a_different_original_query():
+    contract = QueryContract.from_components(
+        original_query="主题仅限 Acme", topic="Acme"
+    )
+
+    with pytest.raises(ValueError, match="original_query"):
+        ReportInputBundle(
+            query="主题仅限 Other",
+            query_contract=contract,
+            reports={
+                "query": SourceDocument("query", "q"),
+                "media": SourceDocument("media", "m"),
+                "insight": SourceDocument("insight", "i"),
+            },
+            forum=SourceDocument("forum", ""),
+            selected_template="brief",
+        )
+
+
 def test_catalog_namespaces_provenance_and_digest_are_stable():
     query, reports, forum = legacy_reports()
     bundle = ReportInputBundle.from_legacy(query, reports, forum, "brief")
@@ -118,6 +137,18 @@ def test_evidence_id_extraction_accepts_common_delimited_forms_in_order():
     assert fragment.evidence_ids == ("alpha", "beta", "gamma", "delta", "epsilon")
 
 
+def test_evidence_id_extraction_rejects_embedded_field_names():
+    content = (
+        "non-evidence_id: wrong\n"
+        "fake_evidence_id=wrong\n"
+        "my-evidence_id: wrong\n"
+        "evidence_id: valid"
+    )
+    bundle = ReportInputBundle.from_legacy("主题仅限 Acme", [content, "m", "i"], "", "brief")
+
+    assert ReportSourceCatalog.build(bundle).fragment("Q1").evidence_ids == ("valid",)
+
+
 def test_markdown_heading_table_boundaries_and_offsets_are_exact():
     content = "# Root\n## Child\n\nFirst paragraph.\n\n| A | B |\n| - | - |\n| 1 | 2 |\n\nSecond paragraph."
     bundle = ReportInputBundle.from_legacy("主题仅限 Acme", [content, "media", "insight"], "", "brief")
@@ -131,6 +162,13 @@ def test_markdown_heading_table_boundaries_and_offsets_are_exact():
     ]
     assert all(fragment.heading_path == ("Root", "Child") for fragment in query_fragments)
     assert all(content[fragment.start_offset : fragment.end_offset] == fragment.content for fragment in query_fragments)
+
+
+def test_markdown_headings_allow_indentation_and_preserve_literal_trailing_hash():
+    content = "   # Root\n  ## C#\n\nEvidence"
+    bundle = ReportInputBundle.from_legacy("主题仅限 Acme", [content, "m", "i"], "", "brief")
+
+    assert ReportSourceCatalog.build(bundle).fragment("Q1").heading_path == ("Root", "C#")
 
 
 def test_catalog_dedupes_per_document_but_retains_cross_engine_provenance():
@@ -149,6 +187,23 @@ def test_catalog_dedupes_per_document_but_retains_cross_engine_provenance():
     ]
 
 
+def test_document_dedupe_keeps_distinct_raw_evidence_ids_but_removes_exact_duplicates():
+    bundle = ReportInputBundle.from_legacy(
+        "主题仅限 Acme",
+        ["evidence_id: ABC\n\nEVIDENCE_ID: abc\n\nevidence_id: ABC", "m", "i"],
+        "",
+        "brief",
+    )
+    catalog = ReportSourceCatalog.build(bundle)
+
+    assert [(fragment.source_ref, fragment.evidence_ids) for fragment in catalog.fragments] == [
+        ("Q1", ("ABC",)),
+        ("Q2", ("abc",)),
+        ("M1", ()),
+        ("I1", ()),
+    ]
+
+
 def test_forum_is_topic_filtered_deduped_and_bounded():
     forum = "Acme first event\n\nAcme first event\n\nUnrelated event\n\nAcme second event\n" + ("x" * 5000)
     bundle = ReportInputBundle.from_legacy(
@@ -159,6 +214,25 @@ def test_forum_is_topic_filtered_deduped_and_bounded():
     assert [item.source_ref for item in fragments] == ["F1", "F2"]
     assert [item.content for item in fragments] == ["Acme first event", "Acme second event"]
     assert all(len(item.content) < len(forum) for item in fragments)
+
+
+def test_forum_ascii_anchor_does_not_match_inside_larger_words():
+    contract = QueryContract.from_components(original_query="AI report", topic="AI")
+    bundle = ReportInputBundle(
+        query="AI report",
+        query_contract=contract,
+        reports={
+            "query": SourceDocument("query", "q"),
+            "media": SourceDocument("media", "m"),
+            "insight": SourceDocument("insight", "i"),
+        },
+        forum=SourceDocument("forum", "chair discussion\n\nAI-driven discussion"),
+        selected_template="brief",
+    )
+
+    assert [fragment.content for fragment in ReportSourceCatalog.build(bundle).fragments if fragment.engine == "forum"] == [
+        "AI-driven discussion"
+    ]
 
 
 def test_select_returns_only_complete_fragments_in_source_order():
@@ -209,3 +283,60 @@ def test_prompt_payload_rejects_forged_fragment_with_known_reference():
         catalog.to_prompt_payload((forged,))
 
     assert attacker_content not in str(raised.value)
+
+
+def test_prompt_payload_rejects_equal_copy_of_catalog_fragment():
+    catalog = ReportSourceCatalog.build(
+        ReportInputBundle.from_legacy("主题仅限 Acme", ["trusted", "m", "i"], "", "brief")
+    )
+
+    with pytest.raises(ValueError):
+        catalog.to_prompt_payload((replace(catalog.fragment("Q1")),))
+
+
+def test_source_fragment_rejects_invalid_nested_or_non_string_metadata():
+    kwargs = {
+        "source_ref": "Q1",
+        "engine": "query",
+        "source_file": None,
+        "heading_path": ("Heading",),
+        "content": "content",
+        "start_offset": 0,
+        "end_offset": 7,
+        "upstream_citations": ("S1",),
+        "evidence_ids": ("e1",),
+        "content_digest": hashlib.sha256(b"content").hexdigest(),
+    }
+
+    with pytest.raises(ValueError):
+        SourceFragment(**dict(kwargs, heading_path=("Heading", ["nested"])))
+    with pytest.raises(ValueError):
+        SourceFragment(**dict(kwargs, upstream_citations=(1,)))
+    with pytest.raises(ValueError):
+        SourceFragment(**dict(kwargs, evidence_ids=("e1", None)))
+    with pytest.raises(ValueError):
+        SourceFragment(**dict(kwargs, source_ref=1))
+    with pytest.raises(ValueError):
+        SourceFragment(**dict(kwargs, source_file=object()))
+    with pytest.raises(ValueError):
+        SourceFragment(**dict(kwargs, content_digest=1))
+
+
+def test_direct_catalog_requires_engine_namespaces_and_sequential_counters():
+    catalog = ReportSourceCatalog.build(
+        ReportInputBundle.from_legacy("主题仅限 Acme", ["q one\n\nq two", "m", "i"], "", "brief")
+    )
+
+    def direct_with_refs(refs):
+        fragments = tuple(
+            replace(fragment, source_ref=source_ref)
+            for fragment, source_ref in zip(catalog.fragments, refs)
+        )
+        return ReportSourceCatalog(fragments, _catalog_digest(fragments))
+
+    with pytest.raises(ValueError):
+        direct_with_refs(("F1", "Q2", "M1", "I1"))
+    with pytest.raises(ValueError):
+        direct_with_refs(("Q0", "Q2", "M1", "I1"))
+    with pytest.raises(ValueError):
+        direct_with_refs(("Q1", "Q3", "M1", "I1"))

@@ -10,13 +10,13 @@ from ReportEngine.input_contracts import ReportInputBundle, SourceDocument
 
 
 _PREFIXES = {"query": "Q", "media": "M", "insight": "I", "forum": "F"}
-_HEADING_RE = re.compile(r"^(#{1,6})[ \t]+(.+?)[ \t]*#*[ \t]*$")
+_HEADING_RE = re.compile(r"^[ ]{0,3}(#{1,6})[ \t]+(.+?)(?:[ \t]+#+)?[ \t]*$")
 _TABLE_DIVIDER_RE = re.compile(
     r"^\s*\|?\s*:?-{3,}:?\s*(?:\|\s*:?-{3,}:?\s*)+\|?\s*$"
 )
 _CITATION_RE = re.compile(r"\[S(\d+)\]")
 _EVIDENCE_ID_RE = re.compile(
-    r"""(?<![A-Za-z0-9_])
+    r"""(?<![A-Za-z0-9_-])
     (?P<key_quote>[\"'])?evidence_id(?(key_quote)(?P=key_quote))
     \s*[:=]\s*
     (?:
@@ -42,17 +42,29 @@ class SourceFragment:
     content_digest: str
 
     def __post_init__(self) -> None:
+        if not isinstance(self.source_ref, str):
+            raise ValueError("SourceFragment source_ref must be a string")
+        if not isinstance(self.engine, str):
+            raise ValueError("SourceFragment engine must be a string")
         if self.engine not in _PREFIXES:
             raise ValueError("SourceFragment engine is unsupported")
+        if self.source_file is not None and not isinstance(self.source_file, str):
+            raise ValueError("SourceFragment source_file must be a string or None")
         if not isinstance(self.content, str) or not self.content:
             raise ValueError("SourceFragment content must be a non-empty string")
         if not isinstance(self.start_offset, int) or not isinstance(self.end_offset, int):
             raise ValueError("SourceFragment offsets must be integers")
         if self.start_offset < 0 or self.end_offset <= self.start_offset:
             raise ValueError("SourceFragment offsets must be ordered and non-negative")
-        object.__setattr__(self, "heading_path", tuple(self.heading_path))
-        object.__setattr__(self, "upstream_citations", tuple(self.upstream_citations))
-        object.__setattr__(self, "evidence_ids", tuple(self.evidence_ids))
+        object.__setattr__(self, "heading_path", _string_tuple(self.heading_path, "heading_path"))
+        object.__setattr__(
+            self,
+            "upstream_citations",
+            _string_tuple(self.upstream_citations, "upstream_citations"),
+        )
+        object.__setattr__(self, "evidence_ids", _string_tuple(self.evidence_ids, "evidence_ids"))
+        if not isinstance(self.content_digest, str):
+            raise ValueError("SourceFragment content_digest must be a string")
         expected_digest = _content_digest(self.content)
         if self.content_digest != expected_digest:
             raise ValueError("SourceFragment content_digest does not match content")
@@ -70,6 +82,7 @@ class ReportSourceCatalog:
         refs = [fragment.source_ref for fragment in fragments]
         if len(refs) != len(set(refs)):
             raise ValueError("ReportSourceCatalog source references must be unique")
+        _validate_source_references(fragments)
         object.__setattr__(self, "fragments", fragments)
         if self.digest != _catalog_digest(fragments):
             raise ValueError("ReportSourceCatalog digest does not match fragments")
@@ -147,7 +160,7 @@ class ReportSourceCatalog:
             if type(fragment) is not SourceFragment:
                 raise ValueError("prompt payload fragments must belong to this catalog")
             canonical = canonical_by_ref.get(fragment.source_ref)
-            if canonical is None or fragment != canonical:
+            if canonical is None or fragment is not canonical:
                 raise ValueError("prompt payload fragments must belong to this catalog")
             canonical_fragments.append(canonical)
         payload = {
@@ -177,10 +190,10 @@ def _build_document_fragments(document: SourceDocument) -> Tuple[SourceFragment,
     seen = set()
     for heading_path, start, end in spans:
         content = document.content[start:end]
-        normalized = _normalized_content(content)
-        if normalized in seen:
+        content_key = _content_digest(content)
+        if content_key in seen:
             continue
-        seen.add(normalized)
+        seen.add(content_key)
         fragments.append(_new_fragment(document, heading_path, start, end))
     return tuple(fragments)
 
@@ -195,7 +208,7 @@ def _build_forum_fragments(document: SourceDocument, bundle: ReportInputBundle) 
     fragments = []
     for start, end in _forum_spans(document.content):
         content = document.content[start:end]
-        if not any(term in content.casefold() for term in terms):
+        if not any(_matches_anchor(content, term) for term in terms):
             continue
         normalized = _normalized_content(content)
         if normalized in seen:
@@ -371,6 +384,47 @@ def _dedupe_ordered(values: Iterable[str]) -> Tuple[str, ...]:
 
 def _normalized_content(content: str) -> str:
     return re.sub(r"\s+", " ", content).strip().casefold()
+
+
+def _matches_anchor(content: str, term: str) -> bool:
+    if term.isascii():
+        return bool(
+            re.search(
+                r"(?<![A-Za-z0-9])" + re.escape(term) + r"(?![A-Za-z0-9])",
+                content,
+                re.IGNORECASE,
+            )
+        )
+    return term.casefold() in content.casefold()
+
+
+def _string_tuple(value: Iterable[str], field_name: str) -> Tuple[str, ...]:
+    if isinstance(value, (str, bytes, bytearray)):
+        raise ValueError("SourceFragment {} must be an iterable of strings".format(field_name))
+    try:
+        values = tuple(value)
+    except TypeError as exc:
+        raise ValueError(
+            "SourceFragment {} must be an iterable of strings".format(field_name)
+        ) from exc
+    if not all(isinstance(item, str) for item in values):
+        raise ValueError("SourceFragment {} elements must be strings".format(field_name))
+    return values
+
+
+def _validate_source_references(fragments: Tuple[SourceFragment, ...]) -> None:
+    counters = {engine: 0 for engine in _PREFIXES}
+    last_engine_index = -1
+    engine_order = {engine: index for index, engine in enumerate(_PREFIXES)}
+    for fragment in fragments:
+        engine_index = engine_order[fragment.engine]
+        if engine_index < last_engine_index:
+            raise ValueError("ReportSourceCatalog source references must follow engine order")
+        last_engine_index = engine_index
+        counters[fragment.engine] += 1
+        expected_ref = "{}{}".format(_PREFIXES[fragment.engine], counters[fragment.engine])
+        if fragment.source_ref != expected_ref:
+            raise ValueError("ReportSourceCatalog source references must match engine counters")
 
 
 def _content_digest(content: str) -> str:

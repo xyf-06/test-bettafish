@@ -51,6 +51,8 @@ class ReportInputBundle:
             raise ValueError("ReportInputBundle query must be a string")
         if not isinstance(self.query_contract, QueryContract):
             raise ValueError("ReportInputBundle query_contract must be a QueryContract")
+        if self.query_contract.original_query != self.query:
+            raise ValueError("ReportInputBundle query_contract original_query must match query")
         if not isinstance(self.selected_template, str):
             raise ValueError("ReportInputBundle selected_template must be a string")
         if not isinstance(self.reports, Mapping):
