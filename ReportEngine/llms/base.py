@@ -2,6 +2,7 @@
 Unified OpenAI-compatible LLM client for the Report Engine, with retry support.
 """
 
+import inspect
 import os
 import sys
 from dataclasses import dataclass
@@ -108,16 +109,36 @@ class LLMClient:
             key: value for key, value in kwargs.items()
             if key in allowed_keys and value is not None
         }
+        stream_options = {"include_usage": True}
+        stream_options.update(extra_params.pop("stream_options", {}) or {})
         extra_params["stream"] = True
-        extra_params.setdefault("stream_options", {"include_usage": True})
         timeout = kwargs.get("timeout", self.timeout)
+        create = self.client.chat.completions.create
+        extra_body = {"thinking": {"type": "disabled"}}
+        if self._create_accepts_stream_options(create):
+            extra_params["stream_options"] = stream_options
+        else:
+            extra_body["stream_options"] = stream_options
 
-        return self.client.chat.completions.create(
+        return create(
             model=self.model_name,
             messages=messages,
             timeout=timeout,
-            extra_body={"thinking": {"type": "disabled"}},
+            extra_body=extra_body,
             **extra_params,
+        )
+
+    @staticmethod
+    def _create_accepts_stream_options(create: Any) -> bool:
+        """Return whether the OpenAI-compatible create callable accepts this kwarg."""
+        try:
+            parameters = inspect.signature(create).parameters.values()
+        except (TypeError, ValueError):
+            return False
+        return any(
+            parameter.name == "stream_options"
+            or parameter.kind is inspect.Parameter.VAR_KEYWORD
+            for parameter in parameters
         )
 
     def stream_invoke(self, system_prompt: str, user_prompt: str, **kwargs) -> Generator[str, None, None]:

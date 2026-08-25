@@ -33,11 +33,62 @@ class CapturingCompletions:
         return self.response
 
 
+class LegacyCompletions:
+    def __init__(self, response):
+        self.response = response
+        self.call = None
+
+    def create(
+        self,
+        *,
+        model,
+        messages,
+        timeout,
+        extra_body,
+        stream,
+        temperature=None,
+        top_p=None,
+        presence_penalty=None,
+        frequency_penalty=None,
+        max_tokens=None,
+    ):
+        self.call = {
+            "model": model,
+            "messages": messages,
+            "timeout": timeout,
+            "extra_body": extra_body,
+            "stream": stream,
+            "temperature": temperature,
+            "top_p": top_p,
+            "presence_penalty": presence_penalty,
+            "frequency_penalty": frequency_penalty,
+            "max_tokens": max_tokens,
+        }
+        return self.response
+
+
 def client_for(response):
     llm = LLMClient(api_key="test", model_name="test-model")
     completions = CapturingCompletions(response)
     llm.client = SimpleNamespace(chat=SimpleNamespace(completions=completions))
     return llm, completions
+
+
+def test_stream_uses_extra_body_for_legacy_openai_stream_options():
+    llm = LLMClient(api_key="test", model_name="test-model")
+    completions = LegacyCompletions(iter((chunk("ok", finish_reason="stop"),)))
+    llm.client = SimpleNamespace(chat=SimpleNamespace(completions=completions))
+    options = {"include_usage": False, "provider_flag": "enabled"}
+
+    assert (
+        llm.stream_invoke_to_string("system", "user", stream_options=options)
+        == "ok"
+    )
+    assert options == {"include_usage": False, "provider_flag": "enabled"}
+    assert completions.call["extra_body"] == {
+        "thinking": {"type": "disabled"},
+        "stream_options": {"include_usage": False, "provider_flag": "enabled"},
+    }
 
 
 def test_stream_result_preserves_stop_metadata():
