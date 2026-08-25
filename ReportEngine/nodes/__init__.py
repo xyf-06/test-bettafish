@@ -7,6 +7,7 @@ from .base_node import BaseNode, StateMutationNode
 from .template_selection_node import TemplateSelectionNode
 from .html_generation_node import HTMLGenerationNode
 from .section_generation_node import (
+    DeclaredSplitFailureAudit,
     DeclaredSplitOutcome,
     SectionAttempt,
     SectionGenerationNode,
@@ -19,6 +20,7 @@ __all__ = [
     "StateMutationNode", 
     "TemplateSelectionNode",
     "HTMLGenerationNode",
+    "DeclaredSplitFailureAudit",
     "DeclaredSplitOutcome",
     "SectionAttempt",
     "SectionGenerationNode",

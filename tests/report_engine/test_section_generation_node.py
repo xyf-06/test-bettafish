@@ -1,5 +1,6 @@
 import json
 import logging
+import traceback
 from dataclasses import FrozenInstanceError, replace
 
 import pytest
@@ -7,6 +8,7 @@ import pytest
 from ReportEngine.errors import ReportEngineError
 from ReportEngine.llms import LLMGenerationResult
 from ReportEngine.nodes.section_generation_node import (
+    DeclaredSplitFailureAudit,
     DeclaredSplitOutcome,
     SectionAttempt,
     SectionGenerationNode,
@@ -14,6 +16,7 @@ from ReportEngine.nodes.section_generation_node import (
     SectionOutcome,
 )
 from ReportEngine.report_outline import OutlineSection, ReportOutline
+from ReportEngine.section_contracts import parse_section_result
 from ReportEngine.source_catalog import SourceFragment
 from ReportEngine.utils.config import Settings
 
@@ -153,14 +156,31 @@ def test_request_deeply_freezes_authorization_and_attempts_expose_no_candidate()
         (1, 1, ("Q1", "Q1"), 1, "stop", 1, 1, "req", None),
         (1, 1, ("Q0",), 1, "stop", 1, 1, "req", None),
         (1, 1, ("Q1",), -1, "stop", 1, 1, "req", None),
-        (1, 1, ("Q1",), 1, "tool_calls", 1, 1, "req", None),
+        (1, 1, ("Q1",), 1, "secret_finish", 1, 1, "req", None),
         (1, 1, ("Q1",), 1, "stop", True, 1, "req", None),
         (1, 1, ("Q1",), 1, "stop", 1, 1, "req", "lowercase"),
+        (1, 0, ("Q1",), 1, "stop", 1, 1, "req", "SECTION_SCHEMA_INVALID"),
     ),
 )
 def test_attempt_rejects_invalid_audit_values(values):
     with pytest.raises(ValueError):
         SectionAttempt(*values)
+
+
+def test_attempt_accepts_bounded_content_filter_failure_metadata():
+    attempt = SectionAttempt(
+        1,
+        1,
+        ("Q1",),
+        1,
+        "content_filter",
+        None,
+        None,
+        "req-safe",
+        "LLM_CONTENT_FILTERED",
+    )
+
+    assert attempt.finish_reason == "content_filter"
 
 
 @pytest.mark.parametrize(
@@ -332,6 +352,123 @@ def test_retryable_stream_exhaustion_rethrows_with_aggregate_safe_audit():
     assert len(client.calls) == 3
 
 
+def test_permanent_stream_error_is_sanitized_without_exception_chain():
+    secret = "UPSTREAM_NETWORK_SECRET"
+    upstream = ReportEngineError(
+        "LLM_STREAM_INCOMPLETE",
+        secret,
+        retryable=False,
+        details={
+            "status_code": 400,
+            "request_id": "req-safe",
+            "raw_body": secret,
+            "candidate": secret,
+            "finish_reason": [secret],
+        },
+    )
+    upstream.__cause__ = RuntimeError(secret)
+    client = ScriptedClient(upstream)
+
+    with pytest.raises(ReportEngineError) as raised:
+        SectionGenerationNode(client).generate(request())
+
+    public = raised.value
+    assert public is not upstream
+    assert public.code == "LLM_STREAM_INCOMPLETE"
+    assert public.details == {
+        "status_code": 400,
+        "request_id": "req-safe",
+        "content_attempt": 1,
+        "network_attempts": 1,
+    }
+    assert public.__cause__ is None
+    assert public.__context__ is None
+    exposed = " ".join(
+        (
+            str(public),
+            repr(public),
+            repr(public.details),
+            "".join(traceback.format_exception(type(public), public, public.__traceback__)),
+        )
+    )
+    assert secret not in exposed
+
+
+def test_exhausted_stream_error_whitelists_details_and_has_no_chain():
+    secret = "RETRY_NETWORK_SECRET"
+    failures = tuple(
+        ReportEngineError(
+            "LLM_STREAM_INCOMPLETE",
+            secret,
+            retryable=True,
+            details={"status_code": 503, "request_id": "req-retry", "raw": secret},
+        )
+        for _ in range(2)
+    )
+    client = ScriptedClient(*failures)
+
+    with pytest.raises(ReportEngineError) as raised:
+        SectionGenerationNode(client, network_max_retries=1).generate(request())
+
+    public = raised.value
+    assert public.details == {
+        "status_code": 503,
+        "request_id": "req-retry",
+        "content_attempt": 1,
+        "network_attempts": 2,
+    }
+    assert public.__cause__ is None
+    assert public.__context__ is None
+    assert secret not in repr(public.details)
+    assert secret not in "".join(
+        traceback.format_exception(type(public), public, public.__traceback__)
+    )
+
+
+def test_invalid_llm_client_return_is_one_call_nonretryable_runtime_failure():
+    client = ScriptedClient({"text": "not a generation result"}, result())
+
+    with pytest.raises(ReportEngineError) as raised:
+        SectionGenerationNode(client, max_regenerations=3).generate(request())
+
+    assert raised.value.code == "RUNTIME_FAILURE"
+    assert raised.value.retryable is False
+    assert raised.value.details == {
+        "content_attempt": 1,
+        "network_attempts": 1,
+    }
+    assert raised.value.__cause__ is None
+    assert raised.value.__context__ is None
+    assert len(client.calls) == 1
+    assert raised.value.attempts[0].error_code == "RUNTIME_FAILURE"
+
+
+def test_arbitrary_llm_client_exception_is_chainless_runtime_failure():
+    secret = "RAW_CLIENT_EXCEPTION_SECRET"
+    upstream = RuntimeError(secret)
+    upstream.__cause__ = ValueError(secret)
+    client = ScriptedClient(upstream)
+
+    with pytest.raises(ReportEngineError) as raised:
+        SectionGenerationNode(client, max_regenerations=3).generate(request())
+
+    public = raised.value
+    assert public.code == "RUNTIME_FAILURE"
+    assert public.retryable is False
+    assert public.details == {
+        "content_attempt": 1,
+        "network_attempts": 1,
+    }
+    assert public.__cause__ is None
+    assert public.__context__ is None
+    assert secret not in str(public)
+    assert secret not in repr(public.details)
+    assert secret not in "".join(
+        traceback.format_exception(type(public), public, public.__traceback__)
+    )
+    assert len(client.calls) == 1
+
+
 def test_missing_finish_reason_valid_result_is_accepted_and_audited(caplog):
     client = ScriptedClient(result(finish_reason=None))
 
@@ -499,14 +636,19 @@ def test_limitation_only_section_deliberately_allows_empty_sources():
     assert outcome.attempts[0].source_refs == ()
 
 
-def test_fact_section_with_no_source_fails_without_model_call():
+def test_fact_section_with_no_source_exhausts_as_unsupported_without_model_call():
     client = ScriptedClient()
     with pytest.raises(ReportEngineError) as raised:
-        SectionGenerationNode(client, max_regenerations=0).generate(
+        SectionGenerationNode(client, max_regenerations=2).generate(
             request(source_fragments=())
         )
     assert raised.value.code == "REQUIRED_SECTION_FAILED"
-    assert raised.value.details["last_error_code"] == "SECTION_INPUT_BUDGET_EXCEEDED"
+    assert raised.value.details["last_error_code"] == "SECTION_SOURCE_UNSUPPORTED"
+    assert tuple(item.error_code for item in raised.value.attempts) == (
+        "SECTION_SOURCE_UNSUPPORTED",
+        "SECTION_SOURCE_UNSUPPORTED",
+        "SECTION_SOURCE_UNSUPPORTED",
+    )
     assert client.calls == []
 
 
@@ -619,11 +761,25 @@ def child_payload(section_id):
 
 def test_declared_split_generates_exact_children_in_outline_order():
     outline = split_outline()
-    children = tuple(child_request(item) for item in outline.children_of("2.0"))
+    declared = outline.children_of("2.0")
+    children = (
+        child_request(
+            declared[0],
+            source_fragments=(fragment("Q1"),),
+            allowed_dataset_ids=("D1",),
+            allowed_table_columns={"D1": ("week",)},
+        ),
+        child_request(
+            declared[1],
+            source_fragments=(fragment("M1", "Evidence two.", "media"),),
+            allowed_dataset_ids=(),
+            allowed_table_columns={},
+        ),
+    )
     client = ScriptedClient(
         result("not json"),
         result(child_payload("2.1")),
-        result(child_payload("2.2")),
+        result(child_payload("2.2").replace('"Q1"', '"M1"')),
     )
     node = SectionGenerationNode(client, max_regenerations=0)
 
@@ -642,6 +798,38 @@ def test_declared_split_generates_exact_children_in_outline_order():
     assert "not json" not in client.calls[2][1]
 
 
+@pytest.mark.parametrize(
+    "child_changes",
+    (
+        {"source_fragments": (fragment("Q999"),)},
+        {"source_fragments": (fragment("Q1", "Substituted evidence"),)},
+        {
+            "source_fragments": (
+                fragment("M1", engine="media"),
+                fragment("Q1"),
+            )
+        },
+        {"allowed_dataset_ids": ("D2",), "allowed_table_columns": {}},
+        {
+            "allowed_dataset_ids": ("D1",),
+            "allowed_table_columns": {"D1": ("week", "invented")},
+        },
+    ),
+)
+def test_declared_split_rejects_child_authorization_expansion(child_changes):
+    outline = split_outline()
+    declared = outline.children_of("2.0")
+    children = (
+        child_request(declared[0], **child_changes),
+        child_request(declared[1]),
+    )
+
+    with pytest.raises(ValueError):
+        SectionGenerationNode(ScriptedClient()).generate_or_split(
+            split_parent_request(outline), outline, children
+        )
+
+
 def test_required_child_failure_is_rethrown_safely_without_partial_split():
     outline = split_outline()
     client = ScriptedClient(result("bad parent"), result("bad child"))
@@ -657,10 +845,54 @@ def test_required_child_failure_is_rethrown_safely_without_partial_split():
     assert raised.value.details == {
         "section_id": "2.1",
         "last_error_code": "SECTION_SCHEMA_INVALID",
+        "parent_section_id": "2.0",
+        "parent_attempt_count": 1,
+        "completed_child_count": 0,
+        "failed_child_attempt_count": 1,
     }
     assert "bad parent" not in str(raised.value.details)
     assert "bad child" not in str(raised.value.details)
     assert raised.value.attempts[0].error_code == "SECTION_SCHEMA_INVALID"
+
+
+def test_second_child_failure_preserves_frozen_aggregate_split_audit():
+    outline = split_outline()
+    children = tuple(child_request(item) for item in outline.children_of("2.0"))
+    client = ScriptedClient(
+        result("bad parent"),
+        result(child_payload("2.1")),
+        result("bad second child"),
+    )
+
+    with pytest.raises(ReportEngineError) as raised:
+        SectionGenerationNode(client, max_regenerations=0).generate_or_split(
+            split_parent_request(outline), outline, children
+        )
+
+    public = raised.value
+    assert public.code == "REQUIRED_SECTION_FAILED"
+    assert public.details == {
+        "section_id": "2.2",
+        "last_error_code": "SECTION_SCHEMA_INVALID",
+        "parent_section_id": "2.0",
+        "parent_attempt_count": 1,
+        "completed_child_count": 1,
+        "failed_child_attempt_count": 1,
+    }
+    assert public.__cause__ is None
+    assert public.__context__ is None
+    audit = public.split_audit
+    assert isinstance(audit, DeclaredSplitFailureAudit)
+    assert audit.parent_section_id == "2.0"
+    assert audit.parent_attempts[0].error_code == "SECTION_SCHEMA_INVALID"
+    assert tuple(item.result.section_id for item in audit.completed_children) == (
+        "2.1",
+    )
+    assert audit.failed_child_section_id == "2.2"
+    assert audit.failed_child_attempts[0].error_code == "SECTION_SCHEMA_INVALID"
+    assert "candidate" not in audit.__dataclass_fields__
+    with pytest.raises(FrozenInstanceError):
+        audit.failed_child_section_id = "2.3"
 
 
 def invalid_split_cases():
@@ -784,3 +1016,160 @@ def test_terminal_content_failure_is_wrapped_without_candidate_or_source_content
     }
     assert "secret candidate" not in str(raised.value)
     assert "Evidence one" not in str(raised.value)
+
+
+def audit_result(section_id="2.1", title="Volume trend", source_ref="Q1"):
+    return parse_section_result(payload(section_id=section_id, title=title, source_ref=source_ref))
+
+
+def success_attempt(content_attempt=1, finish_reason="stop"):
+    return SectionAttempt(
+        content_attempt,
+        1,
+        ("Q1",),
+        1,
+        finish_reason,
+        1,
+        1,
+        "req",
+        None,
+    )
+
+
+def failed_attempt(content_attempt=1, code="SECTION_SCHEMA_INVALID"):
+    return SectionAttempt(
+        content_attempt,
+        1,
+        ("Q1",),
+        1,
+        "stop",
+        1,
+        1,
+        "req",
+        code,
+    )
+
+
+def audit_outcome(section_id="2.1", title="Child 2.1"):
+    return SectionOutcome(
+        audit_result(section_id, title), (success_attempt(),), False
+    )
+
+
+def test_section_outcome_rejects_contradictory_attempt_sequences_and_finish_flag():
+    parsed = audit_result()
+    cases = (
+        lambda: SectionOutcome(parsed, (failed_attempt(),), False),
+        lambda: SectionOutcome(
+            parsed, (success_attempt(), success_attempt(2)), False
+        ),
+        lambda: SectionOutcome(
+            parsed, (failed_attempt(2), success_attempt(3)), False
+        ),
+        lambda: SectionOutcome(parsed, (success_attempt(),), True),
+        lambda: SectionOutcome(
+            parsed, (success_attempt(finish_reason=None),), False
+        ),
+        lambda: SectionOutcome(
+            parsed,
+            (
+                SectionAttempt(
+                    1, 1, ("M1",), 1, "stop", 1, 1, "req", None
+                ),
+            ),
+            False,
+        ),
+        lambda: SectionOutcome(
+            parsed,
+            (
+                failed_attempt(1),
+                SectionAttempt(
+                    2,
+                    1,
+                    ("Q1", "M1"),
+                    2,
+                    "stop",
+                    1,
+                    1,
+                    "req",
+                    None,
+                ),
+            ),
+            False,
+        ),
+        lambda: SectionOutcome(
+            parsed,
+            (
+                SectionAttempt(
+                    1,
+                    1,
+                    ("Q1", "M1"),
+                    2,
+                    "stop",
+                    1,
+                    1,
+                    "req",
+                    "SECTION_SCHEMA_INVALID",
+                ),
+                SectionAttempt(
+                    2,
+                    1,
+                    ("M1", "Q1"),
+                    2,
+                    "stop",
+                    1,
+                    1,
+                    "req",
+                    None,
+                ),
+            ),
+            False,
+        ),
+    )
+    for construct in cases:
+        with pytest.raises(ValueError):
+            construct()
+
+    missing = SectionOutcome(
+        parsed, (success_attempt(finish_reason=None),), True
+    )
+    assert missing.finish_reason_missing is True
+
+
+def test_declared_split_outcome_rejects_invalid_parent_audit_and_child_order():
+    child_one = audit_outcome("2.1", "Child 2.1")
+    child_two = audit_outcome("2.2", "Child 2.2")
+    cases = (
+        lambda: DeclaredSplitOutcome("bad", (failed_attempt(),), (child_one,)),
+        lambda: DeclaredSplitOutcome("2.0", (success_attempt(),), (child_one,)),
+        lambda: DeclaredSplitOutcome(
+            "2.0", (failed_attempt(),), (child_one, child_one)
+        ),
+        lambda: DeclaredSplitOutcome(
+            "2.0", (failed_attempt(),), (child_two, child_one)
+        ),
+    )
+    for construct in cases:
+        with pytest.raises(ValueError):
+            construct()
+
+
+def test_declared_split_failure_audit_rejects_contradictory_state():
+    child_one = audit_outcome("2.1", "Child 2.1")
+    cases = (
+        lambda: DeclaredSplitFailureAudit(
+            "bad", (failed_attempt(),), (), "2.2", (failed_attempt(),)
+        ),
+        lambda: DeclaredSplitFailureAudit(
+            "2.0", (success_attempt(),), (), "2.2", (failed_attempt(),)
+        ),
+        lambda: DeclaredSplitFailureAudit(
+            "2.0", (failed_attempt(),), (child_one,), "2.1", (failed_attempt(),)
+        ),
+        lambda: DeclaredSplitFailureAudit(
+            "2.0", (failed_attempt(),), (child_one,), "2.2", (success_attempt(),)
+        ),
+    )
+    for construct in cases:
+        with pytest.raises(ValueError):
+            construct()
