@@ -14,6 +14,14 @@ _SOURCE_REF_RE = re.compile(r"^[QMIF][1-9]\d*$", re.ASCII)
 _DATASET_ID_RE = re.compile(r"^D[1-9]\d*$", re.ASCII)
 _CONTENT_TYPES = ("fact", "interpretation", "recommendation", "limitation")
 _CHART_TYPES = ("bar", "line", "pie")
+_STRICT_SCALAR_SCHEMA_PATTERN = (
+    r"^(?![\s\S]*[\x00-\x1F\x7F-\x9F\uD800-\uDFFF])" r"\S(?:[\s\S]*\S)?$"
+)
+_CONTENT_TEXT_SCHEMA_PATTERN = (
+    r"^(?=[\s\S]*\S)"
+    r"(?![\s\S]*[\x00-\x08\x0B\x0C\x0E-\x1F\x7F-\x9F\uD800-\uDFFF])"
+    r"[\s\S]+$"
+)
 
 
 SECTION_RESULT_SCHEMA = {
@@ -23,7 +31,11 @@ SECTION_RESULT_SCHEMA = {
             "type": "string",
             "pattern": r"^[1-9][0-9]*\.(?:0|[1-9][0-9]*)$",
         },
-        "title": {"type": "string", "minLength": 1},
+        "title": {
+            "type": "string",
+            "minLength": 1,
+            "pattern": _STRICT_SCALAR_SCHEMA_PATTERN,
+        },
         "blocks": {
             "type": "array",
             "minItems": 1,
@@ -32,7 +44,11 @@ SECTION_RESULT_SCHEMA = {
                 "type": "object",
                 "properties": {
                     "type": {"type": "string", "enum": list(_CONTENT_TYPES)},
-                    "text": {"type": "string", "minLength": 1},
+                    "text": {
+                        "type": "string",
+                        "minLength": 1,
+                        "pattern": _CONTENT_TEXT_SCHEMA_PATTERN,
+                    },
                     "source_refs": {
                         "type": "array",
                         "items": {
@@ -56,10 +72,18 @@ SECTION_RESULT_SCHEMA = {
                         "type": "string",
                         "pattern": r"^D[1-9][0-9]*$",
                     },
-                    "title": {"type": "string", "minLength": 1},
+                    "title": {
+                        "type": "string",
+                        "minLength": 1,
+                        "pattern": _STRICT_SCALAR_SCHEMA_PATTERN,
+                    },
                     "visible_columns": {
                         "type": "array",
-                        "items": {"type": "string", "minLength": 1},
+                        "items": {
+                            "type": "string",
+                            "minLength": 1,
+                            "pattern": _STRICT_SCALAR_SCHEMA_PATTERN,
+                        },
                         "minItems": 1,
                         "uniqueItems": True,
                     },
@@ -79,7 +103,11 @@ SECTION_RESULT_SCHEMA = {
                         "pattern": r"^D[1-9][0-9]*$",
                     },
                     "chart_type": {"type": "string", "enum": list(_CHART_TYPES)},
-                    "title": {"type": "string", "minLength": 1},
+                    "title": {
+                        "type": "string",
+                        "minLength": 1,
+                        "pattern": _STRICT_SCALAR_SCHEMA_PATTERN,
+                    },
                 },
                 "required": ["dataset_id", "chart_type", "title"],
                 "additionalProperties": False,
