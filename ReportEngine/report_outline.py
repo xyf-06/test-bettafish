@@ -11,7 +11,7 @@ from types import MappingProxyType
 from typing import Iterable, Optional, Tuple
 from urllib.parse import unquote
 
-from ReportEngine.source_catalog import ReportSourceCatalog
+from ReportEngine.source_catalog import ReportSourceCatalog, SourceFragment
 
 
 _SECTION_ID_RE = re.compile(r"^(?P<major>[1-9]\d*)\.(?P<minor>0|[1-9]\d*)$")
@@ -22,6 +22,7 @@ _NUMBERED_HEADING_RE = re.compile(
 _ANY_NUMBERED_HEADING_RE = re.compile(r"^[ \t]*#{1,6}[ \t]+\d")
 _ANY_CUSTOM_HEADING_RE = re.compile(r"^[ \t]*#{2,4}(?:[ \t]+.*)?$")
 _HTML_TAG_RE = re.compile(r"<\s*/?\s*[A-Za-z][^>]*>", re.IGNORECASE)
+_RAW_HTML_DECLARATION_RE = re.compile(r"<\s*!", re.IGNORECASE)
 _SCRIPT_TOKEN_RE = re.compile(r"<\s*/?\s*script\b", re.IGNORECASE)
 _EVENT_HANDLER_RE = re.compile(r"\bon[A-Za-z]+\s*=", re.IGNORECASE)
 _FENCED_BLOCK_RE = re.compile(r"^[ \t]{0,3}(?:`{3,}|~{3,})", re.MULTILINE)
@@ -80,6 +81,22 @@ _CUSTOM_TITLE_SUFFIXES = (
     "详情",
 )
 _CUSTOM_TITLE_SUFFIXES_CASEFOLDED = frozenset(item.casefold() for item in _CUSTOM_TITLE_SUFFIXES)
+_CLAUSE_BOUNDARY_RE = re.compile(r"[，。；;！？!?\r\n]")
+_CHINESE_ABSENCE_BEFORE_RE = re.compile(
+    r"(?:没有|暂无|缺失|未获得|未采集|缺少|无)[^，。；;！？!?\r\n]{0,16}$"
+)
+_CHINESE_ABSENCE_AFTER_RE = re.compile(
+    r"^[^，。；;！？!?\r\n]{0,16}"
+    r"(?:没有|暂无|缺失|未获得|未采集|缺少|无(?:数据|统计|样本|信息))"
+)
+_ENGLISH_ABSENCE_BEFORE_RE = re.compile(
+    r"(?:\bno\b|\bmissing\b)[a-z0-9 _-]{0,32}(?:\bfor\b\s*)?$",
+    re.IGNORECASE,
+)
+_ENGLISH_ABSENCE_AFTER_RE = re.compile(
+    r"^[a-z0-9 _-]{0,32}\b(?:not\s+available|no\s+data|missing)\b",
+    re.IGNORECASE,
+)
 
 
 def _strict_string_tuple(value: Iterable[str], field_name: str, allow_empty: bool) -> Tuple[str, ...]:
@@ -128,6 +145,35 @@ def _normalized_resource(resource: str) -> str:
             break
         normalized = decoded
     return normalized.strip()
+
+
+def _fragment_supports_facets(fragment: SourceFragment, facets: Iterable[str]) -> bool:
+    searchable = " ".join((*fragment.heading_path, fragment.content)).casefold()
+    for facet in facets:
+        folded_facet = facet.casefold()
+        cursor = 0
+        while folded_facet:
+            start = searchable.find(folded_facet, cursor)
+            if start < 0:
+                break
+            end = start + len(folded_facet)
+            if not _facet_occurrence_is_absent(searchable, start, end):
+                return True
+            cursor = end
+    return False
+
+
+def _facet_occurrence_is_absent(text: str, start: int, end: int) -> bool:
+    prefix = text[max(0, start - 48) : start]
+    suffix = text[end : min(len(text), end + 48)]
+    prefix = _CLAUSE_BOUNDARY_RE.split(prefix)[-1]
+    suffix = _CLAUSE_BOUNDARY_RE.split(suffix)[0]
+    return bool(
+        _CHINESE_ABSENCE_BEFORE_RE.search(prefix)
+        or _CHINESE_ABSENCE_AFTER_RE.search(suffix)
+        or _ENGLISH_ABSENCE_BEFORE_RE.search(prefix)
+        or _ENGLISH_ABSENCE_AFTER_RE.search(suffix)
+    )
 
 
 @dataclass(frozen=True)
@@ -390,7 +436,11 @@ class TemplateCompiler:
 
     @staticmethod
     def _reject_unsafe_markdown(markdown: str) -> None:
-        if _HTML_TAG_RE.search(markdown) or _SCRIPT_TOKEN_RE.search(markdown):
+        if (
+            _HTML_TAG_RE.search(markdown)
+            or _RAW_HTML_DECLARATION_RE.search(markdown)
+            or _SCRIPT_TOKEN_RE.search(markdown)
+        ):
             raise ValueError("custom Markdown cannot contain HTML")
         if re.search(r"javascript\s*:", markdown, re.IGNORECASE):
             raise ValueError("custom Markdown cannot contain executable resources")
@@ -427,6 +477,7 @@ class SectionApplicabilityEvaluator:
                 direct_refs = tuple(
                     fragment.source_ref
                     for fragment in catalog.select(section.evidence_facets, _DECISION_MAX_CHARS)
+                    if _fragment_supports_facets(fragment, section.evidence_facets)
                 )
                 child_decisions = tuple(
                     decisions[child.section_id] for child in outline.children_of(section.section_id)
