@@ -23,6 +23,7 @@ _ANY_NUMBERED_HEADING_RE = re.compile(r"^[ \t]*#{1,6}[ \t]+\d")
 _ANY_CUSTOM_HEADING_RE = re.compile(r"^[ \t]*#{2,4}(?:[ \t]+.*)?$")
 _HTML_TAG_RE = re.compile(r"<\s*/?\s*[A-Za-z][^>]*>", re.IGNORECASE)
 _RAW_HTML_DECLARATION_RE = re.compile(r"<\s*!", re.IGNORECASE)
+_PROCESSING_INSTRUCTION_RE = re.compile(r"<\s*\?", re.IGNORECASE)
 _SCRIPT_TOKEN_RE = re.compile(r"<\s*/?\s*script\b", re.IGNORECASE)
 _EVENT_HANDLER_RE = re.compile(r"\bon[A-Za-z]+\s*=", re.IGNORECASE)
 _FENCED_BLOCK_RE = re.compile(r"^[ \t]{0,3}(?:`{3,}|~{3,})", re.MULTILINE)
@@ -81,20 +82,44 @@ _CUSTOM_TITLE_SUFFIXES = (
     "详情",
 )
 _CUSTOM_TITLE_SUFFIXES_CASEFOLDED = frozenset(item.casefold() for item in _CUSTOM_TITLE_SUFFIXES)
-_CLAUSE_BOUNDARY_RE = re.compile(r"[，。；;！？!?\r\n]")
+_CLAUSE_BOUNDARY_RE = re.compile(r"[，,。；;！？!?\r\n]")
 _CHINESE_ABSENCE_BEFORE_RE = re.compile(
-    r"(?:没有|暂无|缺失|未获得|未采集|缺少|无)[^，。；;！？!?\r\n]{0,16}$"
+    r"(?:没有|暂无|缺失|未获得|未采集|未提供|未披露|缺少|不可用|无)"
+    r"[^，,。；;！？!?\r\n]{0,16}$"
 )
 _CHINESE_ABSENCE_AFTER_RE = re.compile(
-    r"^[^，。；;！？!?\r\n]{0,16}"
-    r"(?:没有|暂无|缺失|未获得|未采集|缺少|无(?:数据|统计|样本|信息))"
+    r"^[^，,。；;！？!?\r\n]{0,16}"
+    r"(?:没有|暂无|缺失|未获得|未采集|未提供|未披露|缺少|不可用|"
+    r"无(?:数据|统计|样本|信息))"
 )
 _ENGLISH_ABSENCE_BEFORE_RE = re.compile(
-    r"(?:\bno\b|\bmissing\b)[a-z0-9 _-]{0,32}(?:\bfor\b\s*)?$",
+    r"(?:\bno\b|\bmissing\b|\bnot\s+(?:provided|reported)\b)"
+    r"[a-z0-9 _-]{0,32}(?:\bfor\b\s*)?$",
     re.IGNORECASE,
 )
 _ENGLISH_ABSENCE_AFTER_RE = re.compile(
-    r"^[a-z0-9 _-]{0,32}\b(?:not\s+available|no\s+data|missing)\b",
+    r"^[a-z0-9 _-]{0,32}\b(?:not\s+available|unavailable|not\s+provided|"
+    r"not\s+reported|no\s+data|no\s+samples|missing)\b",
+    re.IGNORECASE,
+)
+_ABSENCE_TERM_RE = re.compile(
+    r"没有|暂无|缺失|未获得|未采集|未提供|未披露|缺少|不可用|"
+    r"无(?:数据|统计|样本|信息)|"
+    r"\b(?:not\s+available|unavailable|not\s+provided|not\s+reported|"
+    r"no\s+data|no\s+samples|missing)\b",
+    re.IGNORECASE,
+)
+_ADVERSATIVE_RE = re.compile(
+    r"^\s*(?:(?:但是|然而|不过|但)|(?:but|however|yet)\b)", re.IGNORECASE
+)
+_ADVERSATIVE_BOUNDARY_RE = re.compile(
+    r"(?=(?:但是|然而|不过|但|(?<![A-Za-z0-9_])(?:but|however|yet)\b))",
+    re.IGNORECASE,
+)
+_CONCRETE_STATISTIC_RE = re.compile(
+    r"(?:\d{1,3}\s*[-–—至到]\s*\d{1,3}\s*岁)|"
+    r"(?:占比\s*\d+(?:\.\d+)?)|"
+    r"(?:\d+(?:\.\d+)?\s*(?:%|％|人|个|条|次|例|家|件|份|样本))",
     re.IGNORECASE,
 )
 
@@ -149,6 +174,7 @@ def _normalized_resource(resource: str) -> str:
 
 def _fragment_supports_facets(fragment: SourceFragment, facets: Iterable[str]) -> bool:
     searchable = " ".join((*fragment.heading_path, fragment.content)).casefold()
+    matched = False
     for facet in facets:
         folded_facet = facet.casefold()
         cursor = 0
@@ -156,11 +182,12 @@ def _fragment_supports_facets(fragment: SourceFragment, facets: Iterable[str]) -
             start = searchable.find(folded_facet, cursor)
             if start < 0:
                 break
+            matched = True
             end = start + len(folded_facet)
             if not _facet_occurrence_is_absent(searchable, start, end):
                 return True
             cursor = end
-    return False
+    return matched and _fragment_has_affirmative_evidence(fragment, facets)
 
 
 def _facet_occurrence_is_absent(text: str, start: int, end: int) -> bool:
@@ -174,6 +201,33 @@ def _facet_occurrence_is_absent(text: str, start: int, end: int) -> bool:
         or _ENGLISH_ABSENCE_BEFORE_RE.search(prefix)
         or _ENGLISH_ABSENCE_AFTER_RE.search(suffix)
     )
+
+
+def _fragment_has_affirmative_evidence(
+    fragment: SourceFragment, facets: Iterable[str]
+) -> bool:
+    heading = " ".join(fragment.heading_path).casefold()
+    heading_routes_facet = any(facet.casefold() in heading for facet in facets)
+    clauses = (
+        subclause
+        for clause in _CLAUSE_BOUNDARY_RE.split(fragment.content)
+        for subclause in _ADVERSATIVE_BOUNDARY_RE.split(clause)
+    )
+    for clause in clauses:
+        if not clause.strip() or _ABSENCE_TERM_RE.search(clause):
+            continue
+        clause_routes_facet = any(
+            facet.casefold() in clause.casefold() for facet in facets
+        )
+        if _CONCRETE_STATISTIC_RE.search(clause) and (
+            heading_routes_facet or clause_routes_facet
+        ):
+            return True
+        if heading_routes_facet and _ADVERSATIVE_RE.match(clause):
+            observation = _ADVERSATIVE_RE.sub("", clause, count=1).strip()
+            if observation:
+                return True
+    return False
 
 
 @dataclass(frozen=True)
@@ -439,6 +493,7 @@ class TemplateCompiler:
         if (
             _HTML_TAG_RE.search(markdown)
             or _RAW_HTML_DECLARATION_RE.search(markdown)
+            or _PROCESSING_INSTRUCTION_RE.search(markdown)
             or _SCRIPT_TOKEN_RE.search(markdown)
         ):
             raise ValueError("custom Markdown cannot contain HTML")

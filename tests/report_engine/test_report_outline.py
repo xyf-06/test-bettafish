@@ -168,6 +168,9 @@ def test_custom_compiler_accepts_numbered_headings_and_never_infers_charts_or_su
         "## 1.0 <!DOCTYPE html>",
         "## 1.0 <! doCtYpE html>",
         "## 1.0 <![CDATA[hidden]]>",
+        "## 1.0 <?xml version=\"1.0\"?>",
+        "## 1.0 <?processing instruction?>",
+        "## 1.0 < ?PrOcEsSiNg instruction?>",
         "## 1.0 <img src=x onerror=alert(1)>",
         "## 1.0 [remote](https://example.com/x)",
         "## 1.0 [run](javascript:alert(1))",
@@ -191,10 +194,11 @@ def test_compiler_rejects_unknown_builtin_and_wrong_expected_version():
         TemplateCompiler(expected_version="2").load_builtin("brand_reputation")
 
 
-def test_custom_compiler_preserves_ordinary_comparison_text_that_is_not_html():
-    outline = TemplateCompiler().compile_custom("## 1.0 价格 < 100 元")
+@pytest.mark.parametrize("title", ("价格 < 100 元", "为什么? 原因分析"))
+def test_custom_compiler_preserves_ordinary_text_that_is_not_html(title):
+    outline = TemplateCompiler().compile_custom("## 1.0 " + title)
 
-    assert outline.section("1.0").title == "价格 < 100 元"
+    assert outline.section("1.0").title == title
 
 
 def test_builtin_applicability_keeps_summary_system_required_and_matches_demographics_strictly():
@@ -227,6 +231,9 @@ def test_builtin_applicability_keeps_summary_system_required_and_matches_demogra
         "年龄分布数据缺失，未获得任何人口统计样本",
         "没有年龄数据",
         "暂无人群属性统计",
+        "未提供年龄分布数据",
+        "年龄分布数据未披露",
+        "年龄分布数据不可用",
         "# 年龄分布\n数据缺失，未采集样本",
         "Age distribution data is not available",
         "No data for age distribution",
@@ -261,12 +268,58 @@ def test_separate_affirmative_demographic_fragment_makes_brand_age_applicable():
     assert decisions["5.0"].source_refs == ("M1",)
 
 
+def test_concrete_demographic_statistics_override_a_partial_absence_caveat():
+    outline = TemplateCompiler().load_builtin("brand_reputation")
+    catalog = _catalog(
+        query="# 年龄分布\n部分年龄数据缺失，但18-24岁占35%，25-34岁占42%。"
+    )
+
+    decisions = SectionApplicabilityEvaluator().evaluate(outline, catalog)
+
+    assert decisions["5.1"].status is Applicability.APPLICABLE
+    assert decisions["5.1"].source_refs == ("Q1",)
+    assert decisions["5.0"].status is Applicability.APPLICABLE
+    assert decisions["5.0"].source_refs == ("Q1",)
+
+
+@pytest.mark.parametrize(
+    "content",
+    (
+        "部分年龄数据缺失但18-24岁占35%。",
+        "Age data is missing BUT the 18-24 group accounts for 35%.",
+    ),
+)
+def test_adversative_clause_without_punctuation_restores_concrete_evidence(content):
+    outline = TemplateCompiler().load_builtin("brand_reputation")
+
+    decision = SectionApplicabilityEvaluator().evaluate(
+        outline, _catalog(query="# 年龄分布\n" + content)
+    )["5.1"]
+
+    assert decision.status is Applicability.APPLICABLE
+    assert decision.source_refs == ("Q1",)
+
+
+def test_unrelated_statistic_does_not_override_inline_absent_demographic_evidence():
+    outline = TemplateCompiler().load_builtin("brand_reputation")
+
+    decision = SectionApplicabilityEvaluator().evaluate(
+        outline, _catalog(query="年龄分布数据缺失，但声量上涨35%。")
+    )["5.1"]
+
+    assert decision.status is Applicability.NOT_APPLICABLE
+
+
 @pytest.mark.parametrize(
     "absence",
     (
         "Age distribution data is not available",
         "No data for age distribution",
         "Age distribution is missing",
+        "Age distribution is unavailable",
+        "Age distribution was not provided",
+        "AGE DISTRIBUTION NOT REPORTED",
+        "No samples for age distribution",
         "# Age distribution\nData is not available",
     ),
 )
