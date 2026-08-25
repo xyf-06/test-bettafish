@@ -310,9 +310,7 @@ def _clause_routes_to_facet(
 
 
 def _clause_is_missing_evidence(clause: str) -> bool:
-    if _EVIDENCE_REPORTING_PREDICATE_RE.search(clause):
-        return False
-    return bool(
+    missing = bool(
         _ENGLISH_MISSING_PREFIX_RE.search(clause)
         or _ENGLISH_MISSING_SUBJECT_RE.search(clause)
         or _ENGLISH_HAS_NO_EVIDENCE_RE.search(clause)
@@ -320,6 +318,11 @@ def _clause_is_missing_evidence(clause: str) -> bool:
         or _CHINESE_MISSING_SUBJECT_RE.search(clause)
         or _IMPLICIT_REPORTING_ABSENCE_RE.search(clause)
     )
+    if missing:
+        return True
+    if _EVIDENCE_REPORTING_PREDICATE_RE.search(clause):
+        return False
+    return False
 
 
 def _clause_has_unrelated_subject(clause: str) -> bool:

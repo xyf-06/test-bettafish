@@ -463,6 +463,25 @@ def test_evidence_reporting_predicates_make_negative_findings_applicable(title, 
     assert decision.source_refs == ("Q1",)
 
 
+@pytest.mark.parametrize(
+    "title,absence",
+    (
+        ("Risk", "Data indicates that risk evidence was not collected"),
+        ("Risk", "Data indicates risk was not reported"),
+        ("风险", "数据显示风险证据未采集"),
+        ("风险", "统计表明风险数据不可用"),
+    ),
+)
+def test_reporting_predicates_do_not_hide_nested_evidence_absence(title, absence):
+    outline = TemplateCompiler().compile_custom("## 2.0 " + title)
+
+    decision = SectionApplicabilityEvaluator().evaluate(
+        outline, _catalog(query=absence)
+    )["2.0"]
+
+    assert decision.status is Applicability.NOT_APPLICABLE
+
+
 @pytest.mark.parametrize("finding", ("无明显风险", "没有重大风险"))
 def test_substantive_chinese_negative_risk_findings_are_applicable(finding):
     outline = TemplateCompiler().compile_custom("## 2.0 风险")
