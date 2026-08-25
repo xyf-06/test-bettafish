@@ -75,6 +75,27 @@ def test_raw_document_skeleton_requires_unique_ordered_boundary_tags(html_text):
 @pytest.mark.parametrize(
     "html_text",
     (
+        "<!doctype html><html><script>'<head></head>'</script><body>x</body></html>",
+        "<!doctype html><html><!-- <head></head> --><body>x</body></html>",
+        "<!doctype html><html/><head></head><body>x</body></html>",
+        "<!doctype html><html><head/><body>x</body></html>",
+        "<!doctype html><html><head></head><body/>x</html>",
+    ),
+)
+def test_lexical_boundary_validation_ignores_fake_tags_and_rejects_self_closing(html_text):
+    assert_invalid(html_text)
+
+
+def test_fixed_script_string_with_boundary_like_text_is_allowed():
+    ReportIntegrityValidator.validate_raw_html(
+        "<!doctype html><html><head><script>const markup = '<body>';</script>"
+        "</head><body>x</body></html>"
+    )
+
+
+@pytest.mark.parametrize(
+    "html_text",
+    (
         "```html\n" + complete_html(),
         complete_html("<p>{event_time}</p>"),
         complete_html("<canvas></canvas>"),
@@ -106,7 +127,13 @@ def test_unsafe_or_unresolved_html_is_rejected(html_text):
         '<style>@import url("https://cdn.example/style.css");</style>',
         '<style>.hero { background: url(//cdn.example/image.png); }</style>',
         '<a href=" javascript:alert(1)">unsafe</a>',
-        '<a href="https://example.com">external</a>',
+        '<a href="data:text/html,unsafe">unsafe data navigation</a>',
+        '<input src="https://cdn.example/input.png">',
+        '<track src="https://cdn.example/captions.vtt">',
+        '<object codebase="https://cdn.example/"></object>',
+        '<iframe srcdoc="<script>window.alert(1)</script>"></iframe>',
+        '<svg><rect fill="url(https://cdn.example/fill.svg)"></rect></svg>',
+        '<svg><rect filter="url(//cdn.example/filter.svg)"></rect></svg>',
     ),
 )
 def test_resource_bearing_urls_are_rejected_everywhere(body):
@@ -116,6 +143,17 @@ def test_resource_bearing_urls_are_rejected_everywhere(body):
 def test_internal_fragment_references_are_allowed():
     ReportIntegrityValidator.validate_raw_html(
         complete_html('<a href="#details">Details</a><svg><use href="#mark"></use></svg>')
+    )
+
+
+def test_navigation_anchors_and_safe_data_images_are_allowed():
+    ReportIntegrityValidator.validate_raw_html(
+        complete_html(
+            '<a href="https://source.example/report">Source</a>'
+            '<a href="mailto:editor@example.com">Contact</a>'
+            '<a href="#details">Details</a>'
+            '<img src="data:image/png;base64,iVBORw0KGgo=">'
+        )
     )
 
 

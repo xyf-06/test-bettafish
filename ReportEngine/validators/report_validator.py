@@ -1,22 +1,71 @@
 """Fail-closed validation for generated report HTML."""
 
 import re
+from html.parser import HTMLParser
 
 from bs4 import BeautifulSoup
 
 from ReportEngine.errors import ReportEngineError
 
 
+class _DocumentLexer(HTMLParser):
+    """Record real document-boundary tokens without repairing the HTML."""
+
+    _BOUNDARY_TAGS = frozenset(("html", "head", "body"))
+
+    def __init__(self):
+        HTMLParser.__init__(self, convert_charrefs=True)
+        self.boundary_events = []
+        self.doctypes = []
+        self.trailing_content = False
+        self._after_html = False
+
+    def handle_starttag(self, tag, attrs):
+        self._mark_trailing_markup()
+        if tag in self._BOUNDARY_TAGS:
+            self.boundary_events.append(("start", tag))
+
+    def handle_endtag(self, tag):
+        self._mark_trailing_markup()
+        if tag in self._BOUNDARY_TAGS:
+            self.boundary_events.append(("end", tag))
+        if tag == "html":
+            self._after_html = True
+
+    def handle_startendtag(self, tag, attrs):
+        self._mark_trailing_markup()
+        if tag in self._BOUNDARY_TAGS:
+            self.boundary_events.append(("startend", tag))
+
+    def handle_data(self, data):
+        if self._after_html and data.strip():
+            self.trailing_content = True
+
+    def handle_comment(self, data):
+        self._mark_trailing_markup()
+
+    def handle_decl(self, decl):
+        self._mark_trailing_markup()
+        if decl.strip().lower().startswith("doctype"):
+            self.doctypes.append(decl)
+
+    def handle_pi(self, data):
+        self._mark_trailing_markup()
+
+    def unknown_decl(self, data):
+        self._mark_trailing_markup()
+
+    def _mark_trailing_markup(self):
+        if self._after_html:
+            self.trailing_content = True
+
+
 class ReportIntegrityValidator:
     """Reject incomplete or unsafe report HTML before publication."""
 
-    _DOCTYPE_RE = re.compile(r"<!doctype\s+html(?:\s+[^>]*)?\s*>", re.IGNORECASE)
-    _OPEN_HTML_RE = re.compile(r"<html(?=\s|/?>)[^>]*>", re.IGNORECASE)
-    _CLOSE_HTML_RE = re.compile(r"</html\s*>", re.IGNORECASE)
-    _OPEN_HEAD_RE = re.compile(r"<head(?=\s|/?>)[^>]*>", re.IGNORECASE)
-    _CLOSE_HEAD_RE = re.compile(r"</head\s*>", re.IGNORECASE)
-    _OPEN_BODY_RE = re.compile(r"<body(?=\s|/?>)[^>]*>", re.IGNORECASE)
-    _CLOSE_BODY_RE = re.compile(r"</body\s*>", re.IGNORECASE)
+    _DOCTYPE_PREFIX_RE = re.compile(
+        r"\A[\ufeff\s]*<!doctype\s+html(?:\s+[^>]*)?\s*>", re.IGNORECASE
+    )
     _MARKDOWN_FENCE_RE = re.compile(r"(?:\A|\n)\s*```")
     _TEMPLATE_PLACEHOLDER_RE = re.compile(r"\{\{\s*[^{}]+\s*\}\}")
     _LEGACY_PLACEHOLDER_RE = re.compile(
@@ -26,18 +75,34 @@ class ReportIntegrityValidator:
         r"generation_time)\s*\}",
         re.IGNORECASE,
     )
-    _URL_ATTRIBUTES = frozenset(
-        (
-            "src",
-            "href",
-            "xlink:href",
-            "srcset",
-            "data",
-            "action",
-            "formaction",
-            "poster",
-            "background",
-        )
+    _RESOURCE_ATTRIBUTES = {
+        "script": frozenset(("src",)),
+        "img": frozenset(("src", "srcset")),
+        "iframe": frozenset(("src",)),
+        "video": frozenset(("src", "poster")),
+        "audio": frozenset(("src",)),
+        "source": frozenset(("src",)),
+        "track": frozenset(("src",)),
+        "embed": frozenset(("src",)),
+        "input": frozenset(("src", "formaction")),
+        "link": frozenset(("href",)),
+        "use": frozenset(("href", "xlink:href")),
+        "image": frozenset(("href", "xlink:href")),
+        "object": frozenset(("data", "codebase", "archive", "classid")),
+        "form": frozenset(("action",)),
+        "button": frozenset(("formaction",)),
+        "body": frozenset(("background",)),
+        "table": frozenset(("background",)),
+        "td": frozenset(("background",)),
+        "th": frozenset(("background",)),
+    }
+    _NAVIGATION_TAGS = frozenset(("a", "area"))
+    _IMAGE_DATA_ATTRIBUTES = frozenset(
+        (("img", "src"), ("img", "srcset"), ("image", "href"), ("image", "xlink:href"))
+    )
+    _SAFE_DATA_IMAGE_RE = re.compile(
+        r"\Adata:image/(?:png|jpeg|gif|webp|avif|bmp)(?:;[a-z0-9!#$&^_.+-]+=[^,;]+)*(?:;base64)?,[a-z0-9+/=_.%-]*\Z",
+        re.IGNORECASE,
     )
     _CSS_URL_RE = re.compile(
         r"url\s*\(\s*(?:'([^']*)'|\"([^\"]*)\"|([^\s)]+))\s*\)",
@@ -71,44 +136,47 @@ class ReportIntegrityValidator:
 
     @classmethod
     def _require_raw_boundaries(cls, html_text):
-        boundary_matches = (
-            cls._single_match(html_text, cls._DOCTYPE_RE),
-            cls._single_match(html_text, cls._OPEN_HTML_RE),
-            cls._single_match(html_text, cls._OPEN_HEAD_RE),
-            cls._single_match(html_text, cls._CLOSE_HEAD_RE),
-            cls._single_match(html_text, cls._OPEN_BODY_RE),
-            cls._single_match(html_text, cls._CLOSE_BODY_RE),
-            cls._single_match(html_text, cls._CLOSE_HTML_RE),
-        )
-        if any(match is None for match in boundary_matches):
-            cls._reject("HTML document boundaries are invalid")
-
-        doctype, _, _, _, _, _, closing_html = boundary_matches
-        if html_text[:doctype.start()].replace("\ufeff", "").strip():
+        if not cls._DOCTYPE_PREFIX_RE.match(html_text):
             cls._reject("HTML doctype is misplaced")
-        if [match.start() for match in boundary_matches] != sorted(
-            match.start() for match in boundary_matches
-        ):
-            cls._reject("HTML document order is invalid")
-        if html_text[closing_html.end() :].strip():
-            cls._reject("HTML document has trailing content")
 
-    @staticmethod
-    def _single_match(html_text, pattern):
-        matches = tuple(pattern.finditer(html_text))
-        if len(matches) == 1:
-            return matches[0]
-        return None
+        lexer = _DocumentLexer()
+        lexer.feed(html_text)
+        lexer.close()
+        expected_boundaries = (
+            ("start", "html"),
+            ("start", "head"),
+            ("end", "head"),
+            ("start", "body"),
+            ("end", "body"),
+            ("end", "html"),
+        )
+        if len(lexer.doctypes) != 1 or lexer.boundary_events != list(expected_boundaries):
+            cls._reject("HTML document boundaries are invalid")
+        if lexer.trailing_content:
+            cls._reject("HTML document has trailing content")
 
     @classmethod
     def _reject_resource_references(cls, document):
         for tag in document.find_all(True):
             for attribute_name, value in tag.attrs.items():
                 normalized_name = attribute_name.lower()
-                if normalized_name in cls._URL_ATTRIBUTES:
-                    cls._reject_external_url(value)
-                elif normalized_name == "style":
-                    cls._reject_css_resources(value)
+                cls._reject_css_resources(value)
+                if (
+                    normalized_name in cls._RESOURCE_ATTRIBUTES.get(tag.name, ())
+                    or normalized_name == "background"
+                ):
+                    cls._reject_resource_url(
+                        tag.name,
+                        normalized_name,
+                        value,
+                    )
+                elif (
+                    normalized_name == "href"
+                    and tag.name in cls._NAVIGATION_TAGS
+                ):
+                    cls._reject_navigation_url(value)
+                elif tag.name == "iframe" and normalized_name == "srcdoc" and str(value).strip():
+                    cls._reject("HTML contains unsupported iframe content")
 
             if tag.name == "style":
                 cls._reject_css_resources(tag.get_text())
@@ -120,13 +188,35 @@ class ReportIntegrityValidator:
         if cls._CSS_IMPORT_RE.search(str(css_text)):
             cls._reject("HTML contains stylesheet import")
         for match in cls._CSS_URL_RE.finditer(str(css_text)):
-            cls._reject_external_url(next(value for value in match.groups() if value is not None))
+            cls._reject_css_url(next(value for value in match.groups() if value is not None))
 
     @classmethod
-    def _reject_external_url(cls, resource):
+    def _reject_resource_url(cls, tag_name, attribute_name, resource):
         normalized = str(resource).strip().lower()
-        if normalized and not normalized.startswith("#"):
+        if not normalized or normalized.startswith("#"):
+            return
+        if (
+            (tag_name, attribute_name) in cls._IMAGE_DATA_ATTRIBUTES
+            and cls._SAFE_DATA_IMAGE_RE.match(normalized)
+        ):
+            return
+        cls._reject("HTML contains external resource")
+
+    @classmethod
+    def _reject_css_url(cls, resource):
+        normalized = str(resource).strip().lower()
+        if (
+            normalized
+            and not normalized.startswith("#")
+            and not cls._SAFE_DATA_IMAGE_RE.match(normalized)
+        ):
             cls._reject("HTML contains external resource")
+
+    @classmethod
+    def _reject_navigation_url(cls, resource):
+        normalized = str(resource).strip().lower()
+        if normalized.startswith(("javascript:", "vbscript:", "data:")):
+            cls._reject("HTML contains unsafe navigation")
 
     @classmethod
     def _reject_event_attributes(cls, document):
