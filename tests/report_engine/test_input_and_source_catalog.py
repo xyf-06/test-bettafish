@@ -71,7 +71,7 @@ def test_bundle_is_defensively_frozen_and_rejects_invalid_contract_inputs():
     with pytest.raises(ValueError):
         SourceDocument("other", "x")
     with pytest.raises(ValueError):
-        ReportInputBundle.from_legacy("analyze everything in the world", ["q", "m", "i"], "", "brief")
+        ReportInputBundle.from_legacy("主题仅限 Acme", ["q", "m", "i"], "", None)
 
 
 def test_legacy_ambiguous_query_contract_is_propagated_without_fallback():
@@ -99,6 +99,22 @@ def test_catalog_namespaces_provenance_and_digest_are_stable():
     assert changed.digest != catalog.digest
     with pytest.raises(KeyError):
         catalog.fragment("nope")
+
+
+def test_evidence_id_extraction_accepts_common_delimited_forms_in_order():
+    content = (
+        "evidence_id: alpha\n"
+        "evidence_id=beta\n"
+        'evidence_id: "gamma"\n'
+        '"evidence_id": "delta"\n'
+        "'evidence_id'='epsilon'\n"
+        "evidence_id: alpha"
+    )
+    bundle = ReportInputBundle.from_legacy("主题仅限 Acme", [content, "m", "i"], "", "brief")
+
+    fragment = ReportSourceCatalog.build(bundle).fragment("Q1")
+
+    assert fragment.evidence_ids == ("alpha", "beta", "gamma", "delta", "epsilon")
 
 
 def test_markdown_heading_table_boundaries_and_offsets_are_exact():
@@ -151,7 +167,8 @@ def test_select_returns_only_complete_fragments_in_source_order():
     catalog = ReportSourceCatalog.build(bundle)
 
     assert [item.source_ref for item in catalog.select(("price",), 12)] == ["Q1"]
-    assert catalog.select(("price",), 5) == ()
+    assert catalog.select(("price",), 4) == ()
+    assert [item.source_ref for item in catalog.select(("price",), 5)] == ["Q1"]
     assert [item.source_ref for item in catalog.select((), 100)] == ["Q1", "M1", "I1"]
     with pytest.raises(ValueError):
         catalog.select(("price",), 0)

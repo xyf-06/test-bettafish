@@ -16,10 +16,14 @@ _TABLE_DIVIDER_RE = re.compile(
 )
 _CITATION_RE = re.compile(r"\[S(\d+)\]")
 _EVIDENCE_ID_RE = re.compile(
-    r"\bevidence_id\s*[:=]\s*([A-Za-z0-9][A-Za-z0-9._:-]*)", re.IGNORECASE
-)
-_QUOTED_EVIDENCE_ID_RE = re.compile(
-    r"[\"']evidence_id[\"']\s*:\s*[\"']([^\"']+)[\"']", re.IGNORECASE
+    r"""(?<![A-Za-z0-9_])
+    (?P<key_quote>[\"'])?evidence_id(?(key_quote)(?P=key_quote))
+    \s*[:=]\s*
+    (?:
+        (?P<value_quote>[\"'])(?P<quoted>[A-Za-z0-9][A-Za-z0-9._:-]*)(?P=value_quote)
+        |(?P<plain>[A-Za-z0-9][A-Za-z0-9._:-]*)
+    )""",
+    re.IGNORECASE | re.VERBOSE,
 )
 _FORUM_FRAGMENT_LIMIT = 1200
 
@@ -341,9 +345,10 @@ def _extract_citations(content: str) -> Tuple[str, ...]:
 
 
 def _extract_evidence_ids(content: str) -> Tuple[str, ...]:
-    values = list(_EVIDENCE_ID_RE.findall(content))
-    values.extend(_QUOTED_EVIDENCE_ID_RE.findall(content))
-    return _dedupe_ordered(value.strip() for value in values if value.strip())
+    return _dedupe_ordered(
+        (match.group("quoted") or match.group("plain")).strip()
+        for match in _EVIDENCE_ID_RE.finditer(content)
+    )
 
 
 def _dedupe_ordered(values: Iterable[str]) -> Tuple[str, ...]:
