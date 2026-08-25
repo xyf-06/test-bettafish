@@ -414,6 +414,11 @@ def test_general_negative_word_does_not_discard_affirmative_demographic_evidence
         "Risk information was not collected",
         "Risk statistics unavailable",
         "# Risk\nHas no data",
+        "No available data for risk",
+        "Risk has no available data",
+        "Risk evidence was not collected",
+        "No evidence was collected for risk",
+        "Risk metrics are unavailable",
     ),
 )
 def test_missing_risk_evidence_is_not_applicable(absence):
@@ -457,6 +462,7 @@ def test_substantive_chinese_negative_risk_findings_are_applicable(finding):
         "风险数据缺失",
         "风险信息未采集",
         "# 风险\n没有数据",
+        "风险没有可用数据",
     ),
 )
 def test_missing_chinese_risk_evidence_is_not_applicable(absence):
@@ -464,6 +470,35 @@ def test_missing_chinese_risk_evidence_is_not_applicable(absence):
 
     decision = SectionApplicabilityEvaluator().evaluate(
         outline, _catalog(query=absence)
+    )["2.0"]
+
+    assert decision.status is Applicability.NOT_APPLICABLE
+
+
+def test_heading_risk_uses_semantic_exposure_clause_not_unrelated_sales_absence():
+    outline = TemplateCompiler().compile_custom("## 2.0 Risk")
+
+    decision = SectionApplicabilityEvaluator().evaluate(
+        outline,
+        _catalog(query="# Risk\nSales data missing, but exposure remains elevated."),
+    )["2.0"]
+
+    assert decision.status is Applicability.APPLICABLE
+    assert decision.source_refs == ("Q1",)
+
+
+@pytest.mark.parametrize(
+    "title,content",
+    (
+        ("Age distribution", "Sales data missing, but sales rose 35%."),
+        ("Risk", "Sales data missing."),
+    ),
+)
+def test_heading_does_not_route_explicitly_unrelated_sales_clauses(title, content):
+    outline = TemplateCompiler().compile_custom("## 2.0 " + title)
+
+    decision = SectionApplicabilityEvaluator().evaluate(
+        outline, _catalog(query="# " + title + "\n" + content)
     )["2.0"]
 
     assert decision.status is Applicability.NOT_APPLICABLE

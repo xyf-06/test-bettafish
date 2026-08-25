@@ -93,62 +93,20 @@ _CUSTOM_TITLE_SUFFIXES = (
     "详情",
 )
 _CLAUSE_BOUNDARY_RE = re.compile(r"[，,。；;！？!?\r\n]")
-_CHINESE_EVIDENCE_NOUNS = r"(?:数据|信息|统计|样本|记录|证据)"
-_CHINESE_ABSENCE_BEFORE_RE = re.compile(
-    r"(?:没有|暂无|缺少|无)\s*" + _CHINESE_EVIDENCE_NOUNS
-    + r"(?:用于|关于|针对)?[^，,。；;！？!?\r\n]{0,12}$"
-)
-_CHINESE_ABSENCE_AFTER_RE = re.compile(
-    r"^\s*(?:"
-    + _CHINESE_EVIDENCE_NOUNS
-    + r"(?:为|是)?(?:缺失|未获得|未采集|未提供|未披露|不可用)|"
-    r"(?:没有|暂无|缺少|无)\s*"
-    + _CHINESE_EVIDENCE_NOUNS
-    + r")"
-)
-_CHINESE_DIRECT_MISSING_RE = re.compile(
-    r"(?:没有|暂无|未获得|未采集|未提供|未披露|缺少|无)\s*$"
-)
-_CHINESE_FOLLOWING_EVIDENCE_NOUN_RE = re.compile(
-    r"^[^，,。；;！？!?\r\n]{0,12}" + _CHINESE_EVIDENCE_NOUNS
-)
-_ENGLISH_EVIDENCE_NOUNS = r"(?:data|information|statistics|samples|records)"
-_ENGLISH_ABSENCE_BEFORE_RE = re.compile(
-    r"(?:\b(?:no|missing)\s+" + _ENGLISH_EVIDENCE_NOUNS
-    + r"(?:\s+(?:for|on|about))?\s*)$",
+_EVIDENCE_NOUN_RE = re.compile(
+    r"数据|信息|统计|样本|记录|证据|指标|分布|"
+    r"\b(?:data|information|statistics|samples|records|evidence|metrics|distribution)\b",
     re.IGNORECASE,
 )
-_ENGLISH_ABSENCE_AFTER_RE = re.compile(
-    r"^\s+(?:"
-    r"(?:has|have|had)\s+no\s+" + _ENGLISH_EVIDENCE_NOUNS + r"|"
-    + _ENGLISH_EVIDENCE_NOUNS
-    + r"\s+(?:(?:is|are|was|were)\s+)?(?:not\s+available|unavailable|"
-    r"not\s+provided|not\s+reported|not\s+collected|missing)|"
-    r"(?:(?:is|are|was|were)\s+)?(?:not\s+available|unavailable|"
-    r"not\s+provided|not\s+reported|missing)"
-    r")\b",
+_ABSENCE_STATUS_RE = re.compile(
+    r"无|没有|暂无|缺失|不可用|未提供|未披露|未报告|未采集|未收集|未获得|"
+    r"\b(?:no|none|missing|unavailable|not\s+available|not\s+provided|"
+    r"not\s+reported|not\s+collected|not\s+obtained)\b",
     re.IGNORECASE,
 )
-_ENGLISH_DIRECT_MISSING_RE = re.compile(r"\b(?:no|missing)\s*$", re.IGNORECASE)
-_ENGLISH_FOLLOWING_EVIDENCE_NOUN_RE = re.compile(
-    r"^[a-z0-9 _-]{0,32}\b" + _ENGLISH_EVIDENCE_NOUNS + r"\b",
-    re.IGNORECASE,
-)
-_CHINESE_CONTENT_ABSENCE_RE = re.compile(
-    r"(?:"
-    + _CHINESE_EVIDENCE_NOUNS
-    + r"(?:为|是)?(?:缺失|未获得|未采集|未提供|未披露|不可用)|"
-    r"(?:没有|暂无|缺少|无)\s*"
-    + _CHINESE_EVIDENCE_NOUNS
-    + r")"
-)
-_ENGLISH_CONTENT_ABSENCE_RE = re.compile(
-    r"(?:\b" + _ENGLISH_EVIDENCE_NOUNS
-    + r"\b\s+(?:(?:is|are|was|were)\s+)?(?:not\s+available|unavailable|"
-    r"not\s+provided|not\s+reported|not\s+collected|missing)\b)|"
-    r"^\s*(?:(?:has|have|had)\s+no\s+" + _ENGLISH_EVIDENCE_NOUNS + r"|"
-    r"(?:(?:is|are|was|were)\s+)?(?:not\s+available|unavailable|"
-    r"not\s+provided|not\s+reported|missing))\b",
+_IMPLICIT_REPORTING_ABSENCE_RE = re.compile(
+    r"未提供|未披露|未报告|"
+    r"\b(?:not\s+provided|not\s+reported)\b",
     re.IGNORECASE,
 )
 _ADVERSATIVE_BOUNDARY_RE = re.compile(
@@ -165,7 +123,27 @@ _AGE_RANGE_RE = re.compile(
     r"\d{1,3}\s*[-–—至到]\s*\d{1,3}(?:\s*岁|\s*(?:year|yr)s?\b|\s+age\s+group\b)",
     re.IGNORECASE,
 )
-_AGE_FACET_RE = re.compile(r"年龄|人群|人口统计|\bage\b|\bdemographic", re.IGNORECASE)
+_SEMANTIC_GROUPS = (
+    (
+        ("risk", "风险"),
+        ("exposure", "threat", "vulnerability", "敞口", "威胁", "脆弱性"),
+    ),
+    (
+        ("age", "demographic", "年龄", "人群", "人口"),
+        ("age", "demographic", "年龄", "人群", "人口"),
+    ),
+)
+_UNRELATED_SUBJECTS = (
+    "sales",
+    "volume",
+    "revenue",
+    "inventory",
+    "声量",
+    "销量",
+    "销售",
+    "营收",
+    "库存",
+)
 _GENERIC_FACET_TOKENS = frozenset(
     ("data", "distribution", "analysis", "statistics", "statistic", "数据", "统计", "分析")
 )
@@ -215,34 +193,40 @@ def _normalize_markdown_punctuation(markdown: str) -> str:
 
 
 def _fragment_supports_facets(
-    fragment: SourceFragment, searchable: str, facets: Iterable[str]
+    heading_text: str, content_text: str, facets: Iterable[str]
 ) -> bool:
-    matched = False
-    heading_matched = False
-    heading_end = len(" ".join(fragment.heading_path))
-    absent_spans = []
-    for facet in sorted(facets, key=len, reverse=True):
-        folded_facet = facet.casefold()
-        for start, end in _facet_occurrences(searchable, folded_facet):
-            matched = True
-            if any(absent_start <= start and end <= absent_end for absent_start, absent_end in absent_spans):
-                continue
-            if heading_end and end <= heading_end:
-                heading_matched = True
-                continue
-            if not _facet_occurrence_is_absent(searchable, start, end):
-                return True
-            absent_spans.append((start, end))
-    if heading_matched and not _content_has_evidence_absence(fragment.content):
-        return True
-    return matched and _fragment_has_affirmative_evidence(fragment, facets)
-
-
-def _content_has_evidence_absence(content: str) -> bool:
-    return bool(
-        _CHINESE_CONTENT_ABSENCE_RE.search(content)
-        or _ENGLISH_CONTENT_ABSENCE_RE.search(content)
+    facets = tuple(facets)
+    subject_tokens = _facet_subject_tokens(facets)
+    semantic_aliases, age_semantic = _facet_semantics(facets)
+    heading_routed = _clause_routes_to_facet(
+        heading_text, subject_tokens, semantic_aliases, age_semantic
     )
+    for clause in _split_clauses(content_text):
+        clause_routed = _clause_routes_to_facet(
+            clause, subject_tokens, semantic_aliases, age_semantic
+        )
+        if not clause_routed:
+            if not heading_routed:
+                continue
+            if _clause_has_unrelated_subject(clause):
+                continue
+            if _CONCRETE_STATISTIC_RE.search(clause):
+                continue
+        if _clause_is_missing_evidence(clause):
+            continue
+        if any(character.isalnum() for character in clause):
+            return True
+    return False
+
+
+def _split_clauses(content: str) -> Tuple[str, ...]:
+    clauses = []
+    for portion in _CLAUSE_BOUNDARY_RE.split(content):
+        for clause in _ADVERSATIVE_BOUNDARY_RE.split(portion):
+            stripped = clause.strip()
+            if stripped:
+                clauses.append(stripped)
+    return tuple(clauses)
 
 
 def _facet_occurrences(text: str, folded_facet: str):
@@ -265,64 +249,51 @@ def _facet_occurrences(text: str, folded_facet: str):
         cursor = end
 
 
-def _facet_occurrence_is_absent(text: str, start: int, end: int) -> bool:
-    prefix = text[max(0, start - 48) : start]
-    suffix = text[end : min(len(text), end + 48)]
-    prefix = _CLAUSE_BOUNDARY_RE.split(prefix)[-1]
-    suffix = _CLAUSE_BOUNDARY_RE.split(suffix)[0]
-    return bool(
-        _CHINESE_ABSENCE_BEFORE_RE.search(prefix)
-        or _CHINESE_ABSENCE_AFTER_RE.search(suffix)
-        or _ENGLISH_ABSENCE_BEFORE_RE.search(prefix)
-        or _ENGLISH_ABSENCE_AFTER_RE.search(suffix)
-        or (
-            _ENGLISH_DIRECT_MISSING_RE.search(prefix)
-            and _ENGLISH_FOLLOWING_EVIDENCE_NOUN_RE.search(suffix)
-        )
-        or (
-            _CHINESE_DIRECT_MISSING_RE.search(prefix)
-            and _CHINESE_FOLLOWING_EVIDENCE_NOUN_RE.search(suffix)
-        )
-    )
-
-
-def _fragment_has_affirmative_evidence(
-    fragment: SourceFragment, facets: Iterable[str]
+def _clause_routes_to_facet(
+    clause: str,
+    subject_tokens: Iterable[str],
+    semantic_aliases: Iterable[str],
+    age_semantic: bool,
 ) -> bool:
-    facets = tuple(facets)
-    subject_tokens = _facet_subject_tokens(facets)
-    age_routed = any(_AGE_FACET_RE.search(facet) for facet in facets)
-    clauses = (
-        subclause
-        for clause in _CLAUSE_BOUNDARY_RE.split(fragment.content)
-        for subclause in _ADVERSATIVE_BOUNDARY_RE.split(clause)
+    return bool(
+        any(_text_matches_facet(clause, token) for token in subject_tokens)
+        or any(_text_matches_facet(clause, alias) for alias in semantic_aliases)
+        or (age_semantic and _AGE_RANGE_RE.search(clause))
     )
-    for clause in clauses:
-        if not clause.strip() or _clause_has_absent_facet(clause, facets):
-            continue
-        folded_clause = clause.casefold()
-        clause_routes_facet = any(
-            _text_matches_facet(folded_clause, token) for token in subject_tokens
-        )
-        age_semantic = age_routed and bool(_AGE_RANGE_RE.search(clause))
-        if _CONCRETE_STATISTIC_RE.search(clause) and (
-            clause_routes_facet or age_semantic
-        ):
-            return True
-    return False
 
 
-def _clause_has_absent_facet(clause: str, facets: Iterable[str]) -> bool:
-    folded_clause = clause.casefold()
-    for facet in sorted(facets, key=len, reverse=True):
-        for start, end in _facet_occurrences(folded_clause, facet.casefold()):
-            if _facet_occurrence_is_absent(folded_clause, start, end):
-                return True
-    return False
+def _clause_is_missing_evidence(clause: str) -> bool:
+    return bool(
+        (_EVIDENCE_NOUN_RE.search(clause) and _ABSENCE_STATUS_RE.search(clause))
+        or _IMPLICIT_REPORTING_ABSENCE_RE.search(clause)
+    )
+
+
+def _clause_has_unrelated_subject(clause: str) -> bool:
+    return any(_text_matches_facet(clause, subject) for subject in _UNRELATED_SUBJECTS)
 
 
 def _text_matches_facet(text: str, folded_facet: str) -> bool:
     return next(_facet_occurrences(text, folded_facet), None) is not None
+
+
+def _facet_semantics(facets: Iterable[str]) -> Tuple[Tuple[str, ...], bool]:
+    aliases = []
+    active_age_semantic = False
+    for indicators, semantic_aliases in _SEMANTIC_GROUPS:
+        active = any(
+            _text_matches_facet(facet.casefold(), indicator)
+            for facet in facets
+            for indicator in indicators
+        )
+        if not active:
+            continue
+        for alias in semantic_aliases:
+            if alias not in aliases:
+                aliases.append(alias)
+        if "age" in indicators:
+            active_age_semantic = True
+    return tuple(aliases), active_age_semantic
 
 
 def _facet_subject_tokens(facets: Iterable[str]) -> Tuple[str, ...]:
@@ -670,9 +641,9 @@ class SectionApplicabilityEvaluator:
             else:
                 direct_refs = tuple(
                     fragment.source_ref
-                    for fragment, searchable in search_cache
+                    for fragment, heading_text, content_text in search_cache
                     if _fragment_supports_facets(
-                        fragment, searchable, section.evidence_facets
+                        heading_text, content_text, section.evidence_facets
                     )
                 )
                 child_decisions = tuple(
@@ -702,7 +673,7 @@ class SectionApplicabilityEvaluator:
 
     def _build_search_cache(
         self, catalog: ReportSourceCatalog
-    ) -> Tuple[Tuple[SourceFragment, str], ...]:
+    ) -> Tuple[Tuple[SourceFragment, str, str], ...]:
         total_chars = 0
         entries = []
         for fragment in catalog.fragments:
@@ -711,8 +682,7 @@ class SectionApplicabilityEvaluator:
             )
             if total_chars > self.max_catalog_chars:
                 raise ValueError("catalog exceeds max_catalog_chars")
-            searchable = " ".join(
-                (*fragment.heading_path, fragment.content)
-            ).casefold()
-            entries.append((fragment, searchable))
+            heading_text = " ".join(fragment.heading_path).casefold()
+            content_text = fragment.content.casefold()
+            entries.append((fragment, heading_text, content_text))
         return tuple(entries)
