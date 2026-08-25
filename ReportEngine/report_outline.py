@@ -93,20 +93,42 @@ _CUSTOM_TITLE_SUFFIXES = (
     "详情",
 )
 _CLAUSE_BOUNDARY_RE = re.compile(r"[，,。；;！？!?\r\n]")
-_EVIDENCE_NOUN_RE = re.compile(
-    r"数据|信息|统计|样本|记录|证据|指标|分布|"
-    r"\b(?:data|information|statistics|samples|records|evidence|metrics|distribution)\b",
+_EVIDENCE_REPORTING_PREDICATE_RE = re.compile(
+    r"(?:数据|信息|统计|样本|记录|证据|指标|分布)"
+    r"[^，,。；;！？!?\r\n]{0,20}(?:显示|表明|发现|指出|反映)|"
+    r"\b(?:data|information|statistics|samples|records|evidence|metrics|distribution)\b"
+    r"[^,.;!?\r\n]{0,24}\b(?:shows|indicates|found|reports|reveals|demonstrates)\b",
     re.IGNORECASE,
 )
-_ABSENCE_STATUS_RE = re.compile(
-    r"无|没有|暂无|缺失|不可用|未提供|未披露|未报告|未采集|未收集|未获得|"
-    r"\b(?:no|none|missing|unavailable|not\s+available|not\s+provided|"
-    r"not\s+reported|not\s+collected|not\s+obtained)\b",
+_ENGLISH_MISSING_PREFIX_RE = re.compile(
+    r"\b(?:no(?:\s+available)?|missing|unavailable|not\s+available|"
+    r"not\s+provided|not\s+reported|not\s+collected|not\s+obtained)\b"
+    r"(?:\s+[A-Za-z0-9_-]+){0,4}\s+"
+    r"(?:data|information|statistics|samples|records|evidence|metrics|distribution)\b",
     re.IGNORECASE,
+)
+_ENGLISH_MISSING_SUBJECT_RE = re.compile(
+    r"\b(?:data|information|statistics|samples|records|evidence|metrics|distribution)\b"
+    r"(?:\s+[A-Za-z0-9_-]+){0,3}\s+"
+    r"(?:unavailable|missing|not\s+available|not\s+provided|not\s+reported|"
+    r"not\s+collected|not\s+obtained)\b",
+    re.IGNORECASE,
+)
+_ENGLISH_HAS_NO_EVIDENCE_RE = re.compile(
+    r"\b(?:has|have|had)\s+no(?:\s+available)?\s+"
+    r"(?:data|information|statistics|samples|records|evidence|metrics|distribution)\b",
+    re.IGNORECASE,
+)
+_CHINESE_MISSING_PREFIX_RE = re.compile(
+    r"(?:无|没有|暂无|缺失|不可用|未提供|未披露|未报告|未采集|未收集|未获得)"
+    r"(?:可用)?[^，,。；;！？!?\r\n]{0,16}(?:数据|信息|统计|样本|记录|证据|指标|分布)"
+)
+_CHINESE_MISSING_SUBJECT_RE = re.compile(
+    r"(?:数据|信息|统计|样本|记录|证据|指标|分布)"
+    r"[^，,。；;！？!?\r\n]{0,6}(?:缺失|不可用|未提供|未披露|未报告|未采集|未收集|未获得)"
 )
 _IMPLICIT_REPORTING_ABSENCE_RE = re.compile(
-    r"未提供|未披露|未报告|"
-    r"\b(?:not\s+provided|not\s+reported)\b",
+    r"未提供|未披露|未报告|\b(?:not\s+provided|not\s+reported)\b",
     re.IGNORECASE,
 )
 _ADVERSATIVE_BOUNDARY_RE = re.compile(
@@ -126,12 +148,19 @@ _AGE_RANGE_RE = re.compile(
 _SEMANTIC_GROUPS = (
     (
         ("risk", "风险"),
-        ("exposure", "threat", "vulnerability", "敞口", "威胁", "脆弱性"),
+        ("threat", "vulnerability", "敞口", "威胁", "脆弱性"),
     ),
     (
         ("age", "demographic", "年龄", "人群", "人口"),
         ("age", "demographic", "年龄", "人群", "人口"),
     ),
+)
+_EXPLICIT_RISK_EXPOSURE_RE = re.compile(
+    r"\brisk\s+exposure\b|\bexposure\s+to\s+risk\b", re.IGNORECASE
+)
+_BARE_EXPOSURE_RE = re.compile(r"\bexposure\b", re.IGNORECASE)
+_EXPOSURE_QUALIFIER_RE = re.compile(
+    r"\b(?:media|advertising|marketing|brand)\b", re.IGNORECASE
 )
 _UNRELATED_SUBJECTS = (
     "sales",
@@ -197,13 +226,23 @@ def _fragment_supports_facets(
 ) -> bool:
     facets = tuple(facets)
     subject_tokens = _facet_subject_tokens(facets)
-    semantic_aliases, age_semantic = _facet_semantics(facets)
+    semantic_aliases, age_semantic, risk_semantic = _facet_semantics(facets)
     heading_routed = _clause_routes_to_facet(
-        heading_text, subject_tokens, semantic_aliases, age_semantic
+        heading_text,
+        subject_tokens,
+        semantic_aliases,
+        age_semantic,
+        risk_semantic,
+        False,
     )
     for clause in _split_clauses(content_text):
         clause_routed = _clause_routes_to_facet(
-            clause, subject_tokens, semantic_aliases, age_semantic
+            clause,
+            subject_tokens,
+            semantic_aliases,
+            age_semantic,
+            risk_semantic,
+            heading_routed and risk_semantic,
         )
         if not clause_routed:
             if not heading_routed:
@@ -254,17 +293,31 @@ def _clause_routes_to_facet(
     subject_tokens: Iterable[str],
     semantic_aliases: Iterable[str],
     age_semantic: bool,
+    risk_semantic: bool,
+    allow_bare_exposure: bool,
 ) -> bool:
     return bool(
         any(_text_matches_facet(clause, token) for token in subject_tokens)
         or any(_text_matches_facet(clause, alias) for alias in semantic_aliases)
         or (age_semantic and _AGE_RANGE_RE.search(clause))
+        or (risk_semantic and _EXPLICIT_RISK_EXPOSURE_RE.search(clause))
+        or (
+            allow_bare_exposure
+            and _BARE_EXPOSURE_RE.search(clause)
+            and not _EXPOSURE_QUALIFIER_RE.search(clause)
+        )
     )
 
 
 def _clause_is_missing_evidence(clause: str) -> bool:
+    if _EVIDENCE_REPORTING_PREDICATE_RE.search(clause):
+        return False
     return bool(
-        (_EVIDENCE_NOUN_RE.search(clause) and _ABSENCE_STATUS_RE.search(clause))
+        _ENGLISH_MISSING_PREFIX_RE.search(clause)
+        or _ENGLISH_MISSING_SUBJECT_RE.search(clause)
+        or _ENGLISH_HAS_NO_EVIDENCE_RE.search(clause)
+        or _CHINESE_MISSING_PREFIX_RE.search(clause)
+        or _CHINESE_MISSING_SUBJECT_RE.search(clause)
         or _IMPLICIT_REPORTING_ABSENCE_RE.search(clause)
     )
 
@@ -277,9 +330,10 @@ def _text_matches_facet(text: str, folded_facet: str) -> bool:
     return next(_facet_occurrences(text, folded_facet), None) is not None
 
 
-def _facet_semantics(facets: Iterable[str]) -> Tuple[Tuple[str, ...], bool]:
+def _facet_semantics(facets: Iterable[str]) -> Tuple[Tuple[str, ...], bool, bool]:
     aliases = []
     active_age_semantic = False
+    active_risk_semantic = False
     for indicators, semantic_aliases in _SEMANTIC_GROUPS:
         active = any(
             _text_matches_facet(facet.casefold(), indicator)
@@ -293,7 +347,9 @@ def _facet_semantics(facets: Iterable[str]) -> Tuple[Tuple[str, ...], bool]:
                 aliases.append(alias)
         if "age" in indicators:
             active_age_semantic = True
-    return tuple(aliases), active_age_semantic
+        if "risk" in indicators:
+            active_risk_semantic = True
+    return tuple(aliases), active_age_semantic, active_risk_semantic
 
 
 def _facet_subject_tokens(facets: Iterable[str]) -> Tuple[str, ...]:

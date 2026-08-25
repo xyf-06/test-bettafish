@@ -442,6 +442,27 @@ def test_direct_negative_risk_finding_is_applicable_evidence():
     assert decision.source_refs == ("Q1",)
 
 
+@pytest.mark.parametrize(
+    "title,finding",
+    (
+        ("Risk", "Risk data shows no increase"),
+        ("Risk", "Risk metrics indicate no deterioration"),
+        ("Risk", "The data found no elevated threat"),
+        ("Age distribution", "Age distribution data shows no significant change"),
+        ("风险", "风险数据显示无明显变化"),
+    ),
+)
+def test_evidence_reporting_predicates_make_negative_findings_applicable(title, finding):
+    outline = TemplateCompiler().compile_custom("## 2.0 " + title)
+
+    decision = SectionApplicabilityEvaluator().evaluate(
+        outline, _catalog(query=finding)
+    )["2.0"]
+
+    assert decision.status is Applicability.APPLICABLE
+    assert decision.source_refs == ("Q1",)
+
+
 @pytest.mark.parametrize("finding", ("无明显风险", "没有重大风险"))
 def test_substantive_chinese_negative_risk_findings_are_applicable(finding):
     outline = TemplateCompiler().compile_custom("## 2.0 风险")
@@ -481,6 +502,36 @@ def test_heading_risk_uses_semantic_exposure_clause_not_unrelated_sales_absence(
     decision = SectionApplicabilityEvaluator().evaluate(
         outline,
         _catalog(query="# Risk\nSales data missing, but exposure remains elevated."),
+    )["2.0"]
+
+    assert decision.status is Applicability.APPLICABLE
+    assert decision.source_refs == ("Q1",)
+
+
+@pytest.mark.parametrize(
+    "content",
+    (
+        "Media exposure rose 35%",
+        "Advertising exposure reached 35 people",
+        "Marketing exposure increased",
+    ),
+)
+def test_bare_marketing_exposure_does_not_route_to_risk_without_context(content):
+    outline = TemplateCompiler().compile_custom("## 2.0 Risk")
+
+    decision = SectionApplicabilityEvaluator().evaluate(
+        outline, _catalog(query=content)
+    )["2.0"]
+
+    assert decision.status is Applicability.NOT_APPLICABLE
+
+
+@pytest.mark.parametrize("content", ("risk exposure rose 35%", "exposure to risk increased"))
+def test_explicit_risk_exposure_routes_without_a_heading(content):
+    outline = TemplateCompiler().compile_custom("## 2.0 Risk")
+
+    decision = SectionApplicabilityEvaluator().evaluate(
+        outline, _catalog(query=content)
     )["2.0"]
 
     assert decision.status is Applicability.APPLICABLE
