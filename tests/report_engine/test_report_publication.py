@@ -113,8 +113,31 @@ def test_plaintext_cannot_supply_missing_real_body():
 
 def test_real_body_after_raw_text_element_is_allowed():
     ReportIntegrityValidator.validate_raw_html(
-        "<!doctype html><html><head></head><textarea><body></textarea>"
+        "<!doctype html><html><head><textarea><body></textarea></head>"
         "<body>report</body></html>"
+    )
+
+
+@pytest.mark.parametrize(
+    "body",
+    (
+        "<textarea/><body></body></textarea>",
+        "<noscript><body></body></noscript>",
+        "<template><body></body></template>",
+        "<div><body></body></div>",
+    ),
+)
+def test_document_context_rejects_nested_or_self_closing_body_spoofs(body):
+    assert_invalid("<!doctype html><html><head></head>" + body + "</html>")
+
+
+def test_strict_document_context_allows_normal_html_and_foreign_svg_shapes():
+    ReportIntegrityValidator.validate_raw_html(
+        "<!doctype html><html><head><meta charset='utf-8'><style>.chart { fill: red; }"
+        "</style><script>const ready = true;</script></head><body><main><section>"
+        "<p>report</p><img src='data:image/png;base64,iVBORw0KGgo='><svg viewBox='0 0 1 1'>"
+        "<path d='M0 0'/><rect width='1' height='1'/><circle r='1'/></svg>"
+        "</section></main></body></html>"
     )
 
 
@@ -191,6 +214,15 @@ def test_svg_internal_fragments_and_safe_raster_data_images_are_allowed():
         complete_html(
             '<svg><use href="#symbol"></use><feImage href="#image"></feImage>'
             '<feImage href="data:image/png;base64,iVBORw0KGgo="></feImage></svg>'
+        )
+    )
+
+
+def test_svg_navigation_anchors_allow_sources_and_fragments():
+    ReportIntegrityValidator.validate_raw_html(
+        complete_html(
+            '<svg><a href="https://source.example/report"><text>Source</text></a>'
+            '<a xlink:href="#details"><text>Details</text></a></svg>'
         )
     )
 

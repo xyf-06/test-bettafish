@@ -12,6 +12,24 @@ class _DocumentLexer(HTMLParser):
     """Record real document-boundary tokens without repairing the HTML."""
 
     _BOUNDARY_TAGS = frozenset(("html", "head", "body"))
+    _VOID_TAGS = frozenset(
+        (
+            "area",
+            "base",
+            "br",
+            "col",
+            "embed",
+            "hr",
+            "img",
+            "input",
+            "link",
+            "meta",
+            "param",
+            "source",
+            "track",
+            "wbr",
+        )
+    )
     _RAW_TEXT_TAGS = frozenset(
         (
             "script",
@@ -22,6 +40,7 @@ class _DocumentLexer(HTMLParser):
             "iframe",
             "noembed",
             "noframes",
+            "noscript",
             "plaintext",
         )
     )
@@ -31,6 +50,9 @@ class _DocumentLexer(HTMLParser):
         self.boundary_events = []
         self.doctypes = []
         self.trailing_content = False
+        self.invalid = False
+        self.stack = []
+        self.phase = "before_html"
         self._after_html = False
         self._raw_text_tag = None
 
@@ -38,22 +60,16 @@ class _DocumentLexer(HTMLParser):
         if self._raw_text_tag is not None:
             return
         self._mark_trailing_markup()
-        if tag in self._RAW_TEXT_TAGS:
-            self._raw_text_tag = tag
-            return
-        if tag in self._BOUNDARY_TAGS:
-            self.boundary_events.append(("start", tag))
+        self._start_tag(tag)
 
     def handle_endtag(self, tag):
         if self._raw_text_tag is not None:
             if tag == self._raw_text_tag and tag != "plaintext":
                 self._raw_text_tag = None
+                self._end_tag(tag)
             return
         self._mark_trailing_markup()
-        if tag in self._BOUNDARY_TAGS:
-            self.boundary_events.append(("end", tag))
-        if tag == "html":
-            self._after_html = True
+        self._end_tag(tag)
 
     def handle_startendtag(self, tag, attrs):
         if self._raw_text_tag is not None:
@@ -61,17 +77,31 @@ class _DocumentLexer(HTMLParser):
         self._mark_trailing_markup()
         if tag in self._BOUNDARY_TAGS:
             self.boundary_events.append(("startend", tag))
+            self.invalid = True
+            return
+        if tag in self._RAW_TEXT_TAGS:
+            self.invalid = True
+            return
+        if tag in self._VOID_TAGS:
+            self._validate_nonboundary_context()
+            return
+        if not self._inside_svg():
+            self.invalid = True
 
     def handle_data(self, data):
         if self._raw_text_tag is not None:
             return
         if self._after_html and data.strip():
             self.trailing_content = True
+        elif self._at_document_root() and data.replace("\ufeff", "").strip():
+            self.invalid = True
 
     def handle_comment(self, data):
         if self._raw_text_tag is not None:
             return
         self._mark_trailing_markup()
+        if self._at_document_root():
+            self.invalid = True
 
     def handle_decl(self, decl):
         if self._raw_text_tag is not None:
@@ -79,16 +109,86 @@ class _DocumentLexer(HTMLParser):
         self._mark_trailing_markup()
         if decl.strip().lower().startswith("doctype"):
             self.doctypes.append(decl)
+            if self.stack or self.phase != "before_html":
+                self.invalid = True
+        else:
+            self.invalid = True
 
     def handle_pi(self, data):
         if self._raw_text_tag is not None:
             return
         self._mark_trailing_markup()
+        self.invalid = True
 
     def unknown_decl(self, data):
         if self._raw_text_tag is not None:
             return
         self._mark_trailing_markup()
+        self.invalid = True
+
+    def _start_tag(self, tag):
+        if tag == "html":
+            self.boundary_events.append(("start", tag))
+            if self.stack or self.phase != "before_html":
+                self.invalid = True
+                return
+            self.stack.append(tag)
+            self.phase = "before_head"
+            return
+        if tag == "head":
+            self.boundary_events.append(("start", tag))
+            if self.stack != ["html"] or self.phase != "before_head":
+                self.invalid = True
+                return
+            self.stack.append(tag)
+            self.phase = "in_head"
+            return
+        if tag == "body":
+            self.boundary_events.append(("start", tag))
+            if self.stack != ["html"] or self.phase != "after_head":
+                self.invalid = True
+                return
+            self.stack.append(tag)
+            self.phase = "in_body"
+            return
+
+        self._validate_nonboundary_context()
+        if tag not in self._VOID_TAGS:
+            self.stack.append(tag)
+            if tag in self._RAW_TEXT_TAGS:
+                self._raw_text_tag = tag
+
+    def _end_tag(self, tag):
+        if tag in self._BOUNDARY_TAGS:
+            self.boundary_events.append(("end", tag))
+        if tag in self._VOID_TAGS or not self.stack or self.stack[-1] != tag:
+            self.invalid = True
+            return
+
+        self.stack.pop()
+        if tag == "head":
+            if self.phase != "in_head" or self.stack != ["html"]:
+                self.invalid = True
+            self.phase = "after_head"
+        elif tag == "body":
+            if self.phase != "in_body" or self.stack != ["html"]:
+                self.invalid = True
+            self.phase = "after_body"
+        elif tag == "html":
+            if self.phase != "after_body" or self.stack:
+                self.invalid = True
+            self.phase = "after_html"
+            self._after_html = True
+
+    def _validate_nonboundary_context(self):
+        if not self.stack or self.stack == ["html"]:
+            self.invalid = True
+
+    def _at_document_root(self):
+        return not self.stack or self.stack == ["html"]
+
+    def _inside_svg(self):
+        return "svg" in self.stack
 
     def _mark_trailing_markup(self):
         if self._after_html:
@@ -192,7 +292,13 @@ class ReportIntegrityValidator:
             ("end", "body"),
             ("end", "html"),
         )
-        if len(lexer.doctypes) != 1 or lexer.boundary_events != list(expected_boundaries):
+        if (
+            lexer.invalid
+            or lexer.stack
+            or lexer.phase != "after_html"
+            or len(lexer.doctypes) != 1
+            or lexer.boundary_events != list(expected_boundaries)
+        ):
             cls._reject("HTML document boundaries are invalid")
         if lexer.trailing_content:
             cls._reject("HTML document has trailing content")
@@ -204,6 +310,11 @@ class ReportIntegrityValidator:
                 normalized_name = attribute_name.lower()
                 cls._reject_css_resources(value)
                 if (
+                    normalized_name in ("href", "xlink:href")
+                    and tag.name in cls._NAVIGATION_TAGS
+                ):
+                    cls._reject_navigation_url(value)
+                elif (
                     normalized_name in cls._RESOURCE_ATTRIBUTES.get(tag.name, ())
                     or normalized_name == "background"
                 ):
@@ -216,11 +327,6 @@ class ReportIntegrityValidator:
                     if tag.name == "script":
                         cls._reject("HTML contains unsupported SVG script")
                     cls._reject_resource_url(tag.name, normalized_name, value)
-                elif (
-                    normalized_name == "href"
-                    and tag.name in cls._NAVIGATION_TAGS
-                ):
-                    cls._reject_navigation_url(value)
                 elif tag.name == "iframe" and normalized_name == "srcdoc" and str(value).strip():
                     cls._reject("HTML contains unsupported iframe content")
 
