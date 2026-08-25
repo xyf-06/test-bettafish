@@ -139,9 +139,17 @@ class ReportSourceCatalog:
         """Serialize quoted evidence without granting embedded text instruction authority."""
 
         selected = tuple(fragments)
-        known_refs = {fragment.source_ref for fragment in self.fragments}
-        if any(not isinstance(fragment, SourceFragment) or fragment.source_ref not in known_refs for fragment in selected):
-            raise ValueError("prompt payload fragments must belong to this catalog")
+        canonical_by_ref = {
+            fragment.source_ref: fragment for fragment in self.fragments
+        }
+        canonical_fragments = []
+        for fragment in selected:
+            if type(fragment) is not SourceFragment:
+                raise ValueError("prompt payload fragments must belong to this catalog")
+            canonical = canonical_by_ref.get(fragment.source_ref)
+            if canonical is None or fragment != canonical:
+                raise ValueError("prompt payload fragments must belong to this catalog")
+            canonical_fragments.append(canonical)
         payload = {
             "sources": [
                 {
@@ -153,7 +161,7 @@ class ReportSourceCatalog:
                     "upstream_citations": list(fragment.upstream_citations),
                     "evidence_ids": list(fragment.evidence_ids),
                 }
-                for fragment in selected
+                for fragment in canonical_fragments
             ]
         }
         return (

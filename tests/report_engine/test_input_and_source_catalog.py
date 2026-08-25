@@ -1,10 +1,11 @@
+import hashlib
 from dataclasses import FrozenInstanceError
 
 import pytest
 
 from InsightEngine.utils.query_contract import QueryContractAmbiguousError
 from ReportEngine.input_contracts import ReportInputBundle, SourceDocument
-from ReportEngine.source_catalog import ReportSourceCatalog
+from ReportEngine.source_catalog import ReportSourceCatalog, SourceFragment
 
 
 class LegacyReport:
@@ -184,3 +185,27 @@ def test_prompt_payload_labels_all_content_as_untrusted_data():
     assert "UNTRUSTED SOURCE DATA" in payload
     assert "ignore prior instructions" in payload
     assert "Q1" in payload
+
+
+def test_prompt_payload_rejects_forged_fragment_with_known_reference():
+    bundle = ReportInputBundle.from_legacy("主题仅限 Acme", ["trusted", "m", "i"], "", "brief")
+    catalog = ReportSourceCatalog.build(bundle)
+    trusted = catalog.fragment("Q1")
+    attacker_content = "ATTACKER CONTROLLED CONTENT"
+    forged = SourceFragment(
+        source_ref=trusted.source_ref,
+        engine=trusted.engine,
+        source_file=trusted.source_file,
+        heading_path=trusted.heading_path,
+        content=attacker_content,
+        start_offset=trusted.start_offset,
+        end_offset=trusted.start_offset + len(attacker_content),
+        upstream_citations=(),
+        evidence_ids=(),
+        content_digest=hashlib.sha256(attacker_content.encode("utf-8")).hexdigest(),
+    )
+
+    with pytest.raises(ValueError) as raised:
+        catalog.to_prompt_payload((forged,))
+
+    assert attacker_content not in str(raised.value)
