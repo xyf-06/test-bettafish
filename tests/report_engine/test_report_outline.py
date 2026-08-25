@@ -419,6 +419,10 @@ def test_general_negative_word_does_not_discard_affirmative_demographic_evidence
         "Risk evidence was not collected",
         "No evidence was collected for risk",
         "Risk metrics are unavailable",
+        "Risk data could not be collected",
+        "Risk evidence could not be obtained",
+        "Risk records could not be provided",
+        "Risk metrics cannot be reported",
     ),
 )
 def test_missing_risk_evidence_is_not_applicable(absence):
@@ -503,6 +507,9 @@ def test_substantive_chinese_negative_risk_findings_are_applicable(finding):
         "风险信息未采集",
         "# 风险\n没有数据",
         "风险没有可用数据",
+        "风险数据无法获得",
+        "风险证据无法采集",
+        "风险记录不能提供",
     ),
 )
 def test_missing_chinese_risk_evidence_is_not_applicable(absence):

@@ -119,6 +119,15 @@ _ENGLISH_HAS_NO_EVIDENCE_RE = re.compile(
     r"(?:data|information|statistics|samples|records|evidence|metrics|distribution)\b",
     re.IGNORECASE,
 )
+_ENGLISH_MODAL_MISSING_RE = re.compile(
+    r"\b(?:data|information|statistics|samples|records|evidence|metrics|distribution)\b"
+    r"(?:\s+[A-Za-z0-9_-]+){0,2}\s+"
+    r"(?:(?:(?:could|can|was|were|is|are)\s+(?:not\s+(?:be\s+)?|unable\s+to\s+))|"
+    r"(?:cannot\s+(?:be\s+)?)|(?:unable\s+to\s+))"
+    r"(?:collect(?:ed)?|obtain(?:ed)?|provid(?:e|ed)|report(?:ed)?|"
+    r"disclos(?:e|ed)|sampl(?:e|ed))\b",
+    re.IGNORECASE,
+)
 _CHINESE_MISSING_PREFIX_RE = re.compile(
     r"(?:无|没有|暂无|缺失|不可用|未提供|未披露|未报告|未采集|未收集|未获得)"
     r"(?:可用)?[^，,。；;！？!?\r\n]{0,16}(?:数据|信息|统计|样本|记录|证据|指标|分布)"
@@ -126,6 +135,11 @@ _CHINESE_MISSING_PREFIX_RE = re.compile(
 _CHINESE_MISSING_SUBJECT_RE = re.compile(
     r"(?:数据|信息|统计|样本|记录|证据|指标|分布)"
     r"[^，,。；;！？!?\r\n]{0,6}(?:缺失|不可用|未提供|未披露|未报告|未采集|未收集|未获得)"
+)
+_CHINESE_MODAL_MISSING_RE = re.compile(
+    r"(?:数据|信息|统计|样本|记录|证据|指标|分布)"
+    r"[^，,。；;！？!?\r\n]{0,6}(?:无法|不能|未能)"
+    r"(?:获得|采集|收集|提供|披露|报告|统计)"
 )
 _IMPLICIT_REPORTING_ABSENCE_RE = re.compile(
     r"未提供|未披露|未报告|\b(?:not\s+provided|not\s+reported)\b",
@@ -314,8 +328,10 @@ def _clause_is_missing_evidence(clause: str) -> bool:
         _ENGLISH_MISSING_PREFIX_RE.search(clause)
         or _ENGLISH_MISSING_SUBJECT_RE.search(clause)
         or _ENGLISH_HAS_NO_EVIDENCE_RE.search(clause)
+        or _ENGLISH_MODAL_MISSING_RE.search(clause)
         or _CHINESE_MISSING_PREFIX_RE.search(clause)
         or _CHINESE_MISSING_SUBJECT_RE.search(clause)
+        or _CHINESE_MODAL_MISSING_RE.search(clause)
         or _IMPLICIT_REPORTING_ABSENCE_RE.search(clause)
     )
     if missing:
