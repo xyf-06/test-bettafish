@@ -1,0 +1,288 @@
+from dataclasses import FrozenInstanceError
+from types import MappingProxyType
+
+import pytest
+
+from ReportEngine.input_contracts import ReportInputBundle
+from ReportEngine.report_outline import (
+    Applicability,
+    OutlineSection,
+    ReportOutline,
+    SectionApplicabilityEvaluator,
+    SectionDecision,
+    TemplateCompiler,
+)
+from ReportEngine.source_catalog import ReportSourceCatalog
+
+
+def _catalog(query="query", media="media", insight="insight", forum=""):
+    bundle = ReportInputBundle.from_legacy(
+        "主题仅限 Acme",
+        [query, media, insight],
+        forum,
+        "企业品牌声誉分析报告模板",
+    )
+    return ReportSourceCatalog.build(bundle)
+
+
+def _section(
+    section_id,
+    title,
+    order,
+    parent_id=None,
+    required=True,
+    facets=("证据",),
+    content_types=("fact",),
+    chart_types=(),
+):
+    return OutlineSection(
+        section_id=section_id,
+        title=title,
+        order=order,
+        parent_id=parent_id,
+        required_when_applicable=required,
+        evidence_facets=facets,
+        allowed_content_types=content_types,
+        allowed_chart_types=chart_types,
+    )
+
+
+def test_immutable_outline_indexes_sections_and_children_in_declared_order():
+    parent = _section("1.0", "总览", 0, required=False)
+    child_a = _section("1.1", "事实", 1, "1.0")
+    child_b = _section("1.2", "建议", 2, "1.0", content_types=("recommendation",))
+    outline = ReportOutline("custom", "custom", "1", (parent, child_a, child_b))
+
+    assert outline.section("1.1") is child_a
+    assert outline.children_of("1.0") == (child_a, child_b)
+    assert outline.children_of("1.1") == ()
+    with pytest.raises(KeyError):
+        outline.section("9.9")
+    with pytest.raises(KeyError):
+        outline.children_of("9.9")
+    with pytest.raises(FrozenInstanceError):
+        outline.version = "2"
+
+
+@pytest.mark.parametrize(
+    "sections",
+    (
+        (_section("1.0", "A", 0, required=False), _section("1.0", "B", 1)),
+        (_section("1.0", "A", 0, required=False), _section("1.1", "B", 0, "1.0")),
+        (_section("1.1", "B", 0, "1.0"),),
+        (_section("1.0", "A", 1, required=False),),
+        (
+            _section("1.0", "A", 0, required=False),
+            _section("2.1", "B", 1, "1.0"),
+        ),
+    ),
+)
+def test_outline_rejects_duplicate_or_invalid_order_and_hierarchy(sections):
+    with pytest.raises(ValueError):
+        ReportOutline("custom", "custom", "1", sections)
+
+
+@pytest.mark.parametrize(
+    "kwargs",
+    (
+        {"section_id": "bad"},
+        {"title": ""},
+        {"order": True},
+        {"required_when_applicable": 1},
+        {"evidence_facets": "证据"},
+        {"evidence_facets": ("",)},
+        {"allowed_content_types": ("narrative",)},
+        {"allowed_chart_types": ("scatter",)},
+        {"allowed_chart_types": "bar"},
+    ),
+)
+def test_outline_section_deeply_validates_fields(kwargs):
+    values = dict(
+        section_id="1.0",
+        title="总览",
+        order=0,
+        parent_id=None,
+        required_when_applicable=False,
+        evidence_facets=("证据",),
+        allowed_content_types=("fact",),
+        allowed_chart_types=(),
+    )
+    values.update(kwargs)
+    with pytest.raises(ValueError):
+        OutlineSection(**values)
+
+
+def test_section_decision_is_deeply_immutable_and_status_consistent():
+    decision = SectionDecision("2.1", Applicability.APPLICABLE, "matched evidence", ("Q1",))
+
+    assert decision.source_refs == ("Q1",)
+    with pytest.raises(FrozenInstanceError):
+        decision.reason = "changed"
+    with pytest.raises(ValueError):
+        SectionDecision("2.1", "applicable", "reason", ("Q1",))
+    with pytest.raises(ValueError):
+        SectionDecision("2.1", Applicability.APPLICABLE, "", ("Q1",))
+    with pytest.raises(ValueError):
+        SectionDecision("2.1", Applicability.APPLICABLE, "reason", ())
+    with pytest.raises(ValueError):
+        SectionDecision("2.1", Applicability.NOT_APPLICABLE, "reason", ("Q1",))
+    with pytest.raises(ValueError):
+        SectionDecision("2.1", Applicability.SYSTEM_REQUIRED, "reason", ("Q1",))
+    with pytest.raises(ValueError):
+        SectionDecision("2.1", Applicability.APPLICABLE, "reason", ("Q1", "Q1"))
+
+
+def test_custom_compiler_accepts_numbered_headings_and_never_infers_charts_or_summaries():
+    outline = TemplateCompiler().compile_custom(
+        "# 报告\n\n## 1.0 产品反馈\n### 1.1 优点\n### 1.2 改进建议\n"
+        "## 2.0 市场表现\n#### 2.1 声量\n"
+    )
+
+    assert (outline.template_id, outline.template_name, outline.version) == ("custom", "custom", "1")
+    assert [(section.section_id, section.parent_id) for section in outline.sections] == [
+        ("1.0", None),
+        ("1.1", "1.0"),
+        ("1.2", "1.0"),
+        ("2.0", None),
+        ("2.1", "2.0"),
+    ]
+    assert all(section.required_when_applicable for section in outline.sections)
+    assert all(section.allowed_chart_types == () for section in outline.sections)
+    assert all(section.evidence_facets for section in outline.sections)
+
+
+@pytest.mark.parametrize(
+    "markdown",
+    (
+        "# 报告",
+        "## 1.0 A\n### 1.1 B\n### 1.1 C",
+        "### 1.1 Missing parent",
+        "## 2.0 Later\n## 1.0 Earlier",
+        "## 1.0 Parent\n### 1.2 Later\n### 1.1 Earlier",
+        "## 1.1 Wrong level",
+        "### 1.0 Wrong parent level",
+        "## 1.0",
+        "## 1.0 <script>alert(1)</script>",
+        "## 1.0 <script",
+        "## 1.0 <img src=x onerror=alert(1)>",
+        "## 1.0 [remote](https://example.com/x)",
+        "## 1.0 [run](javascript:alert(1))",
+        "## 1.0 [run](jav&#x61;script:alert(1))",
+        "## 1.0 ![remote](//example.com/x.png)",
+        "## 1.0 [remote](ftp://example.com/x)",
+        "## 1.0 [remote][source]\n[source]: https://example.com/x",
+        "## 1.0 Parent\n  ### 1.1 Indented child",
+        "```markdown\n## 1.0 Fenced section\n```",
+    ),
+)
+def test_custom_compiler_rejects_unsafe_or_invalid_markdown(markdown):
+    with pytest.raises(ValueError):
+        TemplateCompiler().compile_custom(markdown)
+
+
+def test_compiler_rejects_unknown_builtin_and_wrong_expected_version():
+    with pytest.raises(KeyError):
+        TemplateCompiler().load_builtin("unknown")
+    with pytest.raises(ValueError, match="version"):
+        TemplateCompiler(expected_version="2").load_builtin("brand_reputation")
+
+
+def test_builtin_applicability_keeps_summary_system_required_and_matches_demographics_strictly():
+    outline = TemplateCompiler().load_builtin("brand_reputation")
+    catalog = _catalog(
+        query="# 情感态度分析\n正面情感上升。",
+        media="普通传播记录",
+        insight="整体品牌分析。",
+    )
+
+    decisions = SectionApplicabilityEvaluator().evaluate(outline, catalog)
+
+    assert isinstance(decisions, MappingProxyType)
+    assert tuple(decisions) == tuple(section.section_id for section in outline.sections)
+    assert decisions["1.0"].status is Applicability.SYSTEM_REQUIRED
+    assert decisions["1.0"].source_refs == ()
+    assert decisions["5.1"].status is Applicability.NOT_APPLICABLE
+    assert decisions["5.1"].source_refs == ()
+    assert decisions["4.1"].status is Applicability.APPLICABLE
+    assert decisions["4.1"].source_refs == ("Q1",)
+    assert decisions["4.0"].status is Applicability.APPLICABLE
+    assert decisions["4.0"].source_refs == ("Q1",)
+    with pytest.raises(TypeError):
+        decisions["4.1"] = decisions["4.1"]
+
+
+def test_parent_applicability_aggregates_known_child_refs_in_catalog_order_without_duplicates():
+    outline = ReportOutline(
+        "custom",
+        "custom",
+        "1",
+        (
+            _section("1.0", "口碑", 0, required=True, facets=("口碑",)),
+            _section("1.1", "情感", 1, "1.0", facets=("情感",)),
+            _section("1.2", "声量", 2, "1.0", facets=("声量",)),
+        ),
+    )
+    catalog = _catalog(
+        query="# 声量与情感\n共同证据",
+        media="# 情感\n情感证据",
+        insight="# 声量\n声量证据",
+    )
+
+    decisions = SectionApplicabilityEvaluator().evaluate(outline, catalog)
+
+    assert decisions["1.1"].source_refs == ("Q1", "M1")
+    assert decisions["1.2"].source_refs == ("Q1", "I1")
+    assert decisions["1.0"].status is Applicability.APPLICABLE
+    assert decisions["1.0"].source_refs == ("Q1", "M1", "I1")
+    assert all(ref in {fragment.source_ref for fragment in catalog.fragments} for ref in decisions["1.0"].source_refs)
+
+
+def test_custom_1x_sections_are_evidence_driven_not_system_required():
+    outline = TemplateCompiler().compile_custom("## 1.0 摘要\n### 1.1 核心发现")
+
+    decisions = SectionApplicabilityEvaluator().evaluate(outline, _catalog())
+
+    assert decisions["1.0"].status is Applicability.NOT_APPLICABLE
+    assert decisions["1.1"].status is Applicability.NOT_APPLICABLE
+
+
+def test_custom_title_facets_match_the_subject_without_requiring_the_full_heading():
+    outline = TemplateCompiler().compile_custom("## 2.0 产品反馈\n### 2.1 情感分析")
+
+    decisions = SectionApplicabilityEvaluator().evaluate(
+        outline, _catalog(query="# 情感\n用户态度转为正面。")
+    )
+
+    assert decisions["2.1"].status is Applicability.APPLICABLE
+    assert decisions["2.1"].source_refs == ("Q1",)
+    assert decisions["2.0"].status is Applicability.APPLICABLE
+    assert decisions["2.0"].source_refs == ("Q1",)
+
+
+def test_custom_english_title_facets_do_not_match_a_generic_purpose_suffix():
+    outline = TemplateCompiler().compile_custom("## 2.0 Risk Analysis")
+
+    decisions = SectionApplicabilityEvaluator().evaluate(
+        outline,
+        _catalog(query="# Analysis\nUnrelated analysis.", media="# Risk\nRelevant risk evidence."),
+    )
+
+    assert decisions["2.0"].status is Applicability.APPLICABLE
+    assert decisions["2.0"].source_refs == ("M1",)
+
+
+@pytest.mark.parametrize(
+    "template_name,version",
+    (("企业品牌声誉分析报告模板", "2"), ("forged", "1")),
+)
+def test_direct_outline_cannot_claim_builtin_system_sections_by_id_alone(template_name, version):
+    outline = ReportOutline(
+        "brand_reputation",
+        template_name,
+        version,
+        (_section("1.0", "摘要", 0, required=True, facets=("摘要",)),),
+    )
+
+    decision = SectionApplicabilityEvaluator().evaluate(outline, _catalog())["1.0"]
+
+    assert decision.status is Applicability.NOT_APPLICABLE
