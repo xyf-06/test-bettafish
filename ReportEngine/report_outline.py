@@ -65,6 +65,7 @@ _CUSTOM_TITLE_SUFFIXES = (
     "interpretation",
     "limitation",
     "analysis",
+    "distribution",
     "建议",
     "分析",
     "总结",
@@ -109,9 +110,6 @@ _ABSENCE_TERM_RE = re.compile(
     r"no\s+data|no\s+samples|missing)\b",
     re.IGNORECASE,
 )
-_ADVERSATIVE_RE = re.compile(
-    r"^\s*(?:(?:但是|然而|不过|但)|(?:but|however|yet)\b)", re.IGNORECASE
-)
 _ADVERSATIVE_BOUNDARY_RE = re.compile(
     r"(?=(?:但是|然而|不过|但|(?<![A-Za-z0-9_])(?:but|however|yet)\b))",
     re.IGNORECASE,
@@ -121,6 +119,14 @@ _CONCRETE_STATISTIC_RE = re.compile(
     r"(?:占比\s*\d+(?:\.\d+)?)|"
     r"(?:\d+(?:\.\d+)?\s*(?:%|％|人|个|条|次|例|家|件|份|样本))",
     re.IGNORECASE,
+)
+_AGE_RANGE_RE = re.compile(
+    r"\d{1,3}\s*[-–—至到]\s*\d{1,3}(?:\s*岁|\s*(?:year|yr)s?\b|\s+age\s+group\b)",
+    re.IGNORECASE,
+)
+_AGE_FACET_RE = re.compile(r"年龄|人群|人口统计|\bage\b|\bdemographic", re.IGNORECASE)
+_GENERIC_FACET_TOKENS = frozenset(
+    ("data", "distribution", "analysis", "statistics", "statistic", "数据", "统计", "分析")
 )
 
 
@@ -206,8 +212,9 @@ def _facet_occurrence_is_absent(text: str, start: int, end: int) -> bool:
 def _fragment_has_affirmative_evidence(
     fragment: SourceFragment, facets: Iterable[str]
 ) -> bool:
-    heading = " ".join(fragment.heading_path).casefold()
-    heading_routes_facet = any(facet.casefold() in heading for facet in facets)
+    facets = tuple(facets)
+    subject_tokens = _facet_subject_tokens(facets)
+    age_routed = any(_AGE_FACET_RE.search(facet) for facet in facets)
     clauses = (
         subclause
         for clause in _CLAUSE_BOUNDARY_RE.split(fragment.content)
@@ -216,18 +223,28 @@ def _fragment_has_affirmative_evidence(
     for clause in clauses:
         if not clause.strip() or _ABSENCE_TERM_RE.search(clause):
             continue
-        clause_routes_facet = any(
-            facet.casefold() in clause.casefold() for facet in facets
-        )
+        folded_clause = clause.casefold()
+        clause_routes_facet = any(token in folded_clause for token in subject_tokens)
+        age_semantic = age_routed and bool(_AGE_RANGE_RE.search(clause))
         if _CONCRETE_STATISTIC_RE.search(clause) and (
-            heading_routes_facet or clause_routes_facet
+            clause_routes_facet or age_semantic
         ):
             return True
-        if heading_routes_facet and _ADVERSATIVE_RE.match(clause):
-            observation = _ADVERSATIVE_RE.sub("", clause, count=1).strip()
-            if observation:
-                return True
     return False
+
+
+def _facet_subject_tokens(facets: Iterable[str]) -> Tuple[str, ...]:
+    tokens = []
+    for facet in facets:
+        for candidate in _title_evidence_facets(facet):
+            folded = candidate.casefold()
+            if (
+                len(folded) >= 2
+                and folded not in _GENERIC_FACET_TOKENS
+                and folded not in tokens
+            ):
+                tokens.append(folded)
+    return tuple(tokens)
 
 
 @dataclass(frozen=True)

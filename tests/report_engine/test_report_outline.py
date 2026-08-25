@@ -282,11 +282,52 @@ def test_concrete_demographic_statistics_override_a_partial_absence_caveat():
     assert decisions["5.0"].source_refs == ("Q1",)
 
 
+def test_matching_age_heading_does_not_route_an_unrelated_volume_statistic():
+    outline = TemplateCompiler().load_builtin("brand_reputation")
+
+    decision = SectionApplicabilityEvaluator().evaluate(
+        outline, _catalog(query="# 年龄分布\n部分年龄数据缺失，声量上涨35%。")
+    )["5.1"]
+
+    assert decision.status is Applicability.NOT_APPLICABLE
+
+
+def test_custom_age_heading_does_not_route_an_unrelated_sales_statistic():
+    outline = TemplateCompiler().compile_custom("## 2.0 Age distribution")
+
+    decision = SectionApplicabilityEvaluator().evaluate(
+        outline, _catalog(query="# Age distribution\nData missing, but sales rose 35%.")
+    )["2.0"]
+
+    assert decision.status is Applicability.NOT_APPLICABLE
+
+
+def test_age_heading_does_not_turn_an_inventory_range_into_demographic_evidence():
+    outline = TemplateCompiler().load_builtin("brand_reputation")
+
+    decision = SectionApplicabilityEvaluator().evaluate(
+        outline, _catalog(query="# 年龄分布\n年龄数据缺失，但库存为18-24件。")
+    )["5.1"]
+
+    assert decision.status is Applicability.NOT_APPLICABLE
+
+
+def test_inline_age_subject_and_range_route_a_demographic_statistic():
+    outline = TemplateCompiler().load_builtin("brand_reputation")
+
+    decision = SectionApplicabilityEvaluator().evaluate(
+        outline, _catalog(query="年龄分布：18-24岁占35%")
+    )["5.1"]
+
+    assert decision.status is Applicability.APPLICABLE
+    assert decision.source_refs == ("Q1",)
+
+
 @pytest.mark.parametrize(
     "content",
     (
         "部分年龄数据缺失但18-24岁占35%。",
-        "Age data is missing BUT the 18-24 group accounts for 35%.",
+        "Age data is missing BUT the 18-24 age group accounts for 35%.",
     ),
 )
 def test_adversative_clause_without_punctuation_restores_concrete_evidence(content):
