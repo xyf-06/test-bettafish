@@ -163,3 +163,22 @@ def test_written_unicode_round_trips_exactly(tmp_path):
     )
 
     assert destination.read_bytes() == html_text.encode("utf-8")
+
+
+def test_multiline_lf_unicode_html_publishes_exact_bytes_and_digest(tmp_path):
+    html_text = (
+        "<!doctype html>\n"
+        "<html>\n"
+        "<head><title>报告</title></head>\n"
+        "<body><p>你好，世界。</p></body>\n"
+        "</html>\n"
+    )
+    destination = tmp_path / "multiline.html"
+
+    digest = AtomicReportWriter(ReportIntegrityValidator.validate_raw_html).publish(
+        html_text, destination
+    )
+    published_bytes = destination.read_bytes()
+
+    assert published_bytes == html_text.encode("utf-8")
+    assert hashlib.sha256(published_bytes).hexdigest() == digest
