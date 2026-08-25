@@ -11,7 +11,7 @@ def chunk(content=None, finish_reason=None, request_id=None, usage=None):
         delta=SimpleNamespace(content=content), finish_reason=finish_reason
     )
     return SimpleNamespace(
-        choices=[choice], id=request_id, usage=usage
+        choices=[choice], request_id=request_id, usage=usage
     )
 
 
@@ -59,8 +59,33 @@ def test_stream_result_preserves_stop_metadata():
     )
 
 
+def test_stream_result_prefers_http_request_id_over_completion_id():
+    first = chunk("hello")
+    first.id = "chatcmpl-1"
+    first._request_id = "req-http-1"
+    llm, _ = client_for(iter((first, chunk(finish_reason="stop"))))
+
+    result = llm.stream_invoke_to_result("system", "user")
+
+    assert result.request_id == "req-http-1"
+
+
+def test_stream_result_does_not_treat_completion_id_as_request_id():
+    completion = chunk("hello")
+    completion.id = "chatcmpl-1"
+    llm, _ = client_for(iter((completion,)))
+
+    assert llm.stream_invoke_to_result("system", "user").request_id is None
+
+
 def test_stream_result_reports_length_as_retryable_truncation():
-    llm, _ = client_for(iter((chunk("partial"), chunk(finish_reason="length", request_id="req", usage=usage(3, 2)))))
+    final = chunk(
+        finish_reason="length",
+        usage=usage(3, 2),
+    )
+    final.id = "chatcmpl-1"
+    final._request_id = "req-http-1"
+    llm, _ = client_for(iter((chunk("partial"), final)))
 
     with pytest.raises(ReportEngineError) as raised:
         llm.stream_invoke_to_result("system", "user")
@@ -71,7 +96,7 @@ def test_stream_result_reports_length_as_retryable_truncation():
         "finish_reason": "length",
         "input_tokens": 3,
         "output_tokens": 2,
-        "request_id": "req",
+        "request_id": "req-http-1",
     }
 
 
@@ -99,6 +124,23 @@ def test_stream_result_accepts_missing_finish_reason():
         output_tokens=None,
         request_id="request-2",
     )
+
+
+@pytest.mark.parametrize(
+    "chunk_usage",
+    (
+        usage(0, 0),
+        {"prompt_tokens": 0, "completion_tokens": 0},
+        {"input_tokens": 0, "output_tokens": 0},
+    ),
+)
+def test_stream_result_preserves_zero_usage_counts(chunk_usage):
+    llm, _ = client_for(iter((chunk("complete", usage=chunk_usage),)))
+
+    result = llm.stream_invoke_to_result("system", "user")
+
+    assert result.input_tokens == 0
+    assert result.output_tokens == 0
 
 
 def test_stream_transport_failure_discards_partial_text():

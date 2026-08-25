@@ -5,7 +5,7 @@ Unified OpenAI-compatible LLM client for the Report Engine, with retry support.
 import os
 import sys
 from dataclasses import dataclass
-from typing import Any, Dict, Generator, Optional
+from typing import Any, Dict, Generator, Mapping, Optional
 from loguru import logger
 
 from openai import OpenAI
@@ -222,7 +222,10 @@ class LLMClient:
 
     @staticmethod
     def _chunk_request_id(chunk: Any) -> Optional[str]:
-        return getattr(chunk, "id", None) or getattr(chunk, "request_id", None)
+        request_id = getattr(chunk, "_request_id", None)
+        if request_id is not None:
+            return request_id
+        return getattr(chunk, "request_id", None)
 
     @staticmethod
     def _chunk_usage(chunk: Any):
@@ -230,9 +233,17 @@ class LLMClient:
         if usage is None:
             return None, None
         return (
-            getattr(usage, "prompt_tokens", None) or getattr(usage, "input_tokens", None),
-            getattr(usage, "completion_tokens", None) or getattr(usage, "output_tokens", None),
+            LLMClient._usage_value(usage, "prompt_tokens", "input_tokens"),
+            LLMClient._usage_value(usage, "completion_tokens", "output_tokens"),
         )
+
+    @staticmethod
+    def _usage_value(usage: Any, primary_key: str, fallback_key: str):
+        if isinstance(usage, Mapping):
+            value = usage.get(primary_key)
+            return value if value is not None else usage.get(fallback_key)
+        value = getattr(usage, primary_key, None)
+        return value if value is not None else getattr(usage, fallback_key, None)
 
     @staticmethod
     def _stream_error_status(error: Exception) -> Optional[int]:
