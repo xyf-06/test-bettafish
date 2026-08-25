@@ -58,6 +58,23 @@ def test_required_raw_boundaries_are_rejected_before_parser_repair(html_text):
 @pytest.mark.parametrize(
     "html_text",
     (
+        "<!doctype html><head></head><body>report</body></html>",
+        "<!doctype html><html><title>Report</title></head><body>report</body></html>",
+        "<!doctype html><html><html><head></head><body>report</body></html>",
+        "<!doctype html><html><head><head></head><body>report</body></html>",
+        "<!doctype html><html><head></head><body><body>report</body></html>",
+        "<!doctype html><!doctype html><html><head></head><body>report</body></html>",
+        "<!doctype html><html><body>report</body><head></head></html>",
+        "<!doctype html><html><head><body>report</body></head></html>",
+    ),
+)
+def test_raw_document_skeleton_requires_unique_ordered_boundary_tags(html_text):
+    assert_invalid(html_text)
+
+
+@pytest.mark.parametrize(
+    "html_text",
+    (
         "```html\n" + complete_html(),
         complete_html("<p>{event_time}</p>"),
         complete_html("<canvas></canvas>"),
@@ -69,6 +86,70 @@ def test_required_raw_boundaries_are_rejected_before_parser_repair(html_text):
 )
 def test_unsafe_or_unresolved_html_is_rejected(html_text):
     assert_invalid(html_text)
+
+
+@pytest.mark.parametrize(
+    "body",
+    (
+        '<iframe src=" HTTPS://cdn.example/embed "></iframe>',
+        '<video src="//cdn.example/video.mp4"></video>',
+        '<audio src="https://cdn.example/audio.mp3"></audio>',
+        '<source src="https://cdn.example/source.mp4">',
+        '<img srcset=" HTTPS://cdn.example/image.png 1x">',
+        '<object data="https://cdn.example/object"></object>',
+        '<embed src="https://cdn.example/embed">',
+        '<form action="https://cdn.example/submit"></form>',
+        '<button formaction="https://cdn.example/submit">Submit</button>',
+        '<svg><image href="https://cdn.example/image.svg"></image></svg>',
+        '<svg><use xlink:href="//cdn.example/sprite.svg#icon"></use></svg>',
+        '<p style="background-image: url( HTTPS://cdn.example/image.png )">x</p>',
+        '<style>@import url("https://cdn.example/style.css");</style>',
+        '<style>.hero { background: url(//cdn.example/image.png); }</style>',
+        '<a href=" javascript:alert(1)">unsafe</a>',
+        '<a href="https://example.com">external</a>',
+    ),
+)
+def test_resource_bearing_urls_are_rejected_everywhere(body):
+    assert_invalid(complete_html(body))
+
+
+def test_internal_fragment_references_are_allowed():
+    ReportIntegrityValidator.validate_raw_html(
+        complete_html('<a href="#details">Details</a><svg><use href="#mark"></use></svg>')
+    )
+
+
+@pytest.mark.parametrize(
+    "body",
+    (
+        "<script>const payload = {foo};</script>",
+        "<p>Set notation {foo} remains literal prose.</p>",
+    ),
+)
+def test_non_legacy_single_brace_content_is_allowed(body):
+    ReportIntegrityValidator.validate_raw_html(complete_html(body))
+
+
+def test_known_legacy_and_template_placeholders_are_rejected():
+    legacy_placeholders = (
+        "event_time",
+        "event_nature",
+        "event_scope",
+        "sentiment_analysis",
+        "opinion_distribution",
+        "media_analysis",
+        "report_focus",
+        "direct_impact",
+        "potential_impact",
+        "immediate_actions",
+        "long_term_strategy",
+        "conclusion",
+        "generation_time",
+    )
+
+    for placeholder in legacy_placeholders:
+        assert_invalid(complete_html("<p>{" + placeholder + "}</p>"))
+    assert_invalid(complete_html("<p>{{ name }}</p>"))
 
 
 def test_embedded_css_braces_and_fixed_inline_script_are_allowed():
@@ -130,6 +211,27 @@ def test_second_validation_failure_preserves_existing_file_and_cleans_temp(tmp_p
     with pytest.raises(ReportEngineError):
         AtomicReportWriter(validate).publish(complete_html(), destination)
 
+    assert destination.read_text(encoding="utf-8") == "existing report"
+    assert list(tmp_path.glob(".report.html.*.tmp")) == []
+
+
+def test_changed_staged_bytes_fail_before_replace_and_validate_reread(tmp_path, monkeypatch):
+    destination = tmp_path / "report.html"
+    destination.write_text("existing report", encoding="utf-8")
+    original_html = complete_html("<p>original</p>")
+    staged_html = complete_html("<p>staged</p>")
+    calls = []
+
+    def validate(html_text):
+        calls.append(html_text)
+
+    monkeypatch.setattr(Path, "read_bytes", lambda path: staged_html.encode("utf-8"))
+
+    with pytest.raises(ReportEngineError) as raised:
+        AtomicReportWriter(validate).publish(original_html, destination)
+
+    assert raised.value.code == "HTML_ASSEMBLY_INVALID"
+    assert calls == [original_html, staged_html]
     assert destination.read_text(encoding="utf-8") == "existing report"
     assert list(tmp_path.glob(".report.html.*.tmp")) == []
 
