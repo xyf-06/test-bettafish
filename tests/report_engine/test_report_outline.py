@@ -1,4 +1,4 @@
-from dataclasses import FrozenInstanceError
+from dataclasses import FrozenInstanceError, replace
 from types import MappingProxyType
 
 import pytest
@@ -175,6 +175,13 @@ def test_custom_compiler_accepts_numbered_headings_and_never_infers_charts_or_su
         "## 1.0 [remote](https://example.com/x)",
         "## 1.0 [run](javascript:alert(1))",
         "## 1.0 [run](jav&#x61;script:alert(1))",
+        "## 1.0 [remote](https\\://example.com/x)",
+        "## 1.0 ![remote](https\\:\\/\\/example.com/x.png)",
+        "## 1.0 [mixed](h&#x74;tps\\%3A\\%2F\\%2Fexample.com/x)",
+        "## 1.0 [remote][source]\n[source]: https\\://example.com/x",
+        "## 1.0 \x00hidden",
+        "## 1.0 hidden\x1fcontrol",
+        "## 1.0 hidden\x7fcontrol",
         "## 1.0 ![remote](//example.com/x.png)",
         "## 1.0 [remote](ftp://example.com/x)",
         "## 1.0 [remote][source]\n[source]: https://example.com/x",
@@ -199,6 +206,12 @@ def test_custom_compiler_preserves_ordinary_text_that_is_not_html(title):
     outline = TemplateCompiler().compile_custom("## 1.0 " + title)
 
     assert outline.section("1.0").title == title
+
+
+def test_custom_compiler_allows_safe_local_markdown_resources():
+    outline = TemplateCompiler().compile_custom("## 1.0 [本地文档](docs/report.md)")
+
+    assert outline.section("1.0").title == "[本地文档](docs/report.md)"
 
 
 def test_builtin_applicability_keeps_summary_system_required_and_matches_demographics_strictly():
@@ -385,6 +398,31 @@ def test_general_negative_word_does_not_discard_affirmative_demographic_evidence
     assert decision.source_refs == ("Q1",)
 
 
+@pytest.mark.parametrize(
+    "absence",
+    ("No risk data", "Risk data unavailable", "Risk was not reported"),
+)
+def test_missing_risk_evidence_is_not_applicable(absence):
+    outline = TemplateCompiler().compile_custom("## 2.0 Risk")
+
+    decision = SectionApplicabilityEvaluator().evaluate(
+        outline, _catalog(query=absence)
+    )["2.0"]
+
+    assert decision.status is Applicability.NOT_APPLICABLE
+
+
+def test_direct_negative_risk_finding_is_applicable_evidence():
+    outline = TemplateCompiler().compile_custom("## 2.0 Risk")
+
+    decision = SectionApplicabilityEvaluator().evaluate(
+        outline, _catalog(query="No elevated risk was observed")
+    )["2.0"]
+
+    assert decision.status is Applicability.APPLICABLE
+    assert decision.source_refs == ("Q1",)
+
+
 def test_parent_applicability_aggregates_known_child_refs_in_catalog_order_without_duplicates():
     outline = ReportOutline(
         "custom",
@@ -446,8 +484,49 @@ def test_custom_english_title_facets_do_not_match_a_generic_purpose_suffix():
 
 
 @pytest.mark.parametrize(
+    "title,unrelated,relevant",
+    (
+        ("Age", "late stage findings", "Age findings"),
+        ("Risk", "brisk growth", "Risk finding"),
+        ("AI", "said the source", "AI-driven product"),
+    ),
+)
+def test_ascii_custom_facets_use_alphanumeric_token_boundaries(title, unrelated, relevant):
+    outline = TemplateCompiler().compile_custom("## 2.0 " + title)
+
+    absent = SectionApplicabilityEvaluator().evaluate(
+        outline, _catalog(query=unrelated)
+    )["2.0"]
+    present = SectionApplicabilityEvaluator().evaluate(
+        outline, _catalog(query=relevant)
+    )["2.0"]
+
+    assert absent.status is Applicability.NOT_APPLICABLE
+    assert present.status is Applicability.APPLICABLE
+    assert present.source_refs == ("Q1",)
+
+
+@pytest.mark.parametrize(
+    "title,facets",
+    (
+        ("Customer Risk Analysis", ("Customer Risk Analysis", "Customer Risk")),
+        ("Age distribution", ("Age distribution", "Age")),
+        ("情感分析", ("情感分析", "情感")),
+    ),
+)
+def test_custom_facets_keep_full_titles_and_strip_only_purpose_suffixes(title, facets):
+    outline = TemplateCompiler().compile_custom("## 2.0 " + title)
+
+    assert outline.section("2.0").evidence_facets == facets
+
+
+@pytest.mark.parametrize(
     "template_name,version",
-    (("企业品牌声誉分析报告模板", "2"), ("forged", "1")),
+    (
+        ("企业品牌声誉分析报告模板", "1"),
+        ("企业品牌声誉分析报告模板", "2"),
+        ("forged", "1"),
+    ),
 )
 def test_direct_outline_cannot_claim_builtin_system_sections_by_id_alone(template_name, version):
     outline = ReportOutline(
@@ -460,3 +539,53 @@ def test_direct_outline_cannot_claim_builtin_system_sections_by_id_alone(templat
     decision = SectionApplicabilityEvaluator().evaluate(outline, _catalog())["1.0"]
 
     assert decision.status is Applicability.NOT_APPLICABLE
+
+
+def test_copy_of_compiler_builtin_does_not_retain_trusted_provenance():
+    copied = replace(TemplateCompiler().load_builtin("brand_reputation"))
+
+    decision = SectionApplicabilityEvaluator().evaluate(copied, _catalog())["1.0"]
+
+    assert decision.status is not Applicability.SYSTEM_REQUIRED
+
+
+@pytest.mark.parametrize("title", ("bad\x00title", "bad\ttitle", "bad\x1ftitle", "bad\x7ftitle"))
+def test_outline_section_rejects_c0_and_delete_controls_in_titles(title):
+    with pytest.raises(ValueError, match="title"):
+        _section("1.0", title, 0)
+
+
+def test_evaluator_enforces_catalog_character_cap_without_partial_selection():
+    outline = TemplateCompiler().compile_custom("## 2.0 Age")
+    catalog = _catalog(query="# Age\nAge evidence", media="media", insight="insight")
+    catalog_chars = sum(
+        len(fragment.content) + sum(len(heading) for heading in fragment.heading_path)
+        for fragment in catalog.fragments
+    )
+
+    decision = SectionApplicabilityEvaluator(max_catalog_chars=catalog_chars).evaluate(
+        outline, catalog
+    )["2.0"]
+    assert decision.status is Applicability.APPLICABLE
+    with pytest.raises(ValueError, match="max_catalog_chars"):
+        SectionApplicabilityEvaluator(max_catalog_chars=catalog_chars - 1).evaluate(
+            outline, catalog
+        )
+
+
+@pytest.mark.parametrize("limit", (0, -1, True, "100"))
+def test_evaluator_requires_a_positive_integer_catalog_cap(limit):
+    with pytest.raises(ValueError, match="max_catalog_chars"):
+        SectionApplicabilityEvaluator(max_catalog_chars=limit)
+
+
+def test_evaluator_matches_cached_fragments_without_catalog_select(monkeypatch):
+    outline = TemplateCompiler().compile_custom("## 2.0 Age")
+    catalog = _catalog(query="Age evidence")
+
+    def fail_select(*args, **kwargs):
+        raise AssertionError("evaluate must not call catalog.select")
+
+    monkeypatch.setattr(ReportSourceCatalog, "select", fail_select)
+
+    assert SectionApplicabilityEvaluator().evaluate(outline, catalog)["2.0"].status is Applicability.APPLICABLE

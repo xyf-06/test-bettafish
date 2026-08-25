@@ -3,7 +3,7 @@
 import json
 import re
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from enum import Enum
 from html import unescape
 from pathlib import Path
@@ -30,6 +30,9 @@ _FENCED_BLOCK_RE = re.compile(r"^[ \t]{0,3}(?:`{3,}|~{3,})", re.MULTILINE)
 _MARKDOWN_RESOURCE_RE = re.compile(r"!?\[[^\]]*\]\(\s*<?([^\s)>]+)", re.IGNORECASE)
 _REFERENCE_RESOURCE_RE = re.compile(r"^[ \t]*\[[^\]]+\]:[ \t]*<?([^\s>]+)", re.MULTILINE)
 _REMOTE_RESOURCE_RE = re.compile(r"^(?:[A-Za-z][A-Za-z0-9+.-]*:|//)", re.IGNORECASE)
+_MARKDOWN_ESCAPED_PUNCTUATION_RE = re.compile(
+    r"\\([!\"#$%&'()*+,\-./:;<=>?@\[\\\]^_`{|}~])"
+)
 
 _CONTENT_TYPES = frozenset(("fact", "interpretation", "recommendation", "limitation"))
 _CHART_TYPES = frozenset(("bar", "line", "pie"))
@@ -41,7 +44,7 @@ _BUILTIN_IDENTITIES = (
     ("policy_industry", "特定政策或行业动态舆情分析报告"),
     ("crisis_response", "突发事件与危机公关舆情报告模板"),
 )
-_BUILTIN_NAMES = dict(_BUILTIN_IDENTITIES)
+_BUILTIN_MARKER = object()
 _DEFINITION_KEYS = frozenset(("version", "templates"))
 _TEMPLATE_KEYS = frozenset(("template_id", "template_name", "sections"))
 _SECTION_KEYS = frozenset(
@@ -55,7 +58,7 @@ _SECTION_KEYS = frozenset(
         "allowed_chart_types",
     )
 )
-_DECISION_MAX_CHARS = 2_147_483_647
+_DEFAULT_MAX_CATALOG_CHARS = 10_000_000
 _SYSTEM_REASON = "Built-in summary section is generated after evidence evaluation."
 _MATCH_REASON = "Catalog evidence matched the section facets."
 _CHILD_REASON = "Applicable child sections supplied catalog evidence."
@@ -82,7 +85,6 @@ _CUSTOM_TITLE_SUFFIXES = (
     "解读",
     "详情",
 )
-_CUSTOM_TITLE_SUFFIXES_CASEFOLDED = frozenset(item.casefold() for item in _CUSTOM_TITLE_SUFFIXES)
 _CLAUSE_BOUNDARY_RE = re.compile(r"[，,。；;！？!?\r\n]")
 _CHINESE_ABSENCE_BEFORE_RE = re.compile(
     r"(?:没有|暂无|缺失|未获得|未采集|未提供|未披露|缺少|不可用|无)"
@@ -93,14 +95,21 @@ _CHINESE_ABSENCE_AFTER_RE = re.compile(
     r"(?:没有|暂无|缺失|未获得|未采集|未提供|未披露|缺少|不可用|"
     r"无(?:数据|统计|样本|信息))"
 )
+_ENGLISH_EVIDENCE_NOUNS = r"(?:data|information|statistics|samples|records)"
 _ENGLISH_ABSENCE_BEFORE_RE = re.compile(
-    r"(?:\bno\b|\bmissing\b|\bnot\s+(?:provided|reported)\b)"
-    r"[a-z0-9 _-]{0,32}(?:\bfor\b\s*)?$",
+    r"(?:\b(?:no|missing)\s+" + _ENGLISH_EVIDENCE_NOUNS
+    + r"(?:\s+(?:for|on|about))?\s*)$",
     re.IGNORECASE,
 )
 _ENGLISH_ABSENCE_AFTER_RE = re.compile(
-    r"^[a-z0-9 _-]{0,32}\b(?:not\s+available|unavailable|not\s+provided|"
-    r"not\s+reported|no\s+data|no\s+samples|missing)\b",
+    r"^\s+(?:" + _ENGLISH_EVIDENCE_NOUNS + r"\s+)?"
+    r"(?:(?:is|are|was|were)\s+)?(?:not\s+available|unavailable|"
+    r"not\s+provided|not\s+reported|no\s+data|missing)\b",
+    re.IGNORECASE,
+)
+_ENGLISH_DIRECT_MISSING_RE = re.compile(r"\b(?:no|missing)\s*$", re.IGNORECASE)
+_ENGLISH_FOLLOWING_EVIDENCE_NOUN_RE = re.compile(
+    r"^[a-z0-9 _-]{0,32}\b" + _ENGLISH_EVIDENCE_NOUNS + r"\b",
     re.IGNORECASE,
 )
 _ABSENCE_TERM_RE = re.compile(
@@ -147,53 +156,75 @@ def _strict_string_tuple(value: Iterable[str], field_name: str, allow_empty: boo
 
 
 def _title_evidence_facets(title: str) -> Tuple[str, ...]:
-    facets = []
-    pending = [title]
-    pending.extend(
-        token
-        for token in re.findall(r"[A-Za-z0-9]+|[\u3400-\u9fff]+", title)
-        if token.casefold() not in _CUSTOM_TITLE_SUFFIXES_CASEFOLDED
-    )
-    while pending:
-        value = pending.pop(0)
-        if value and value not in facets:
-            facets.append(value)
+    facets = [title]
+    value = title
+    while value:
         folded = value.casefold()
+        stripped = None
         for suffix in _CUSTOM_TITLE_SUFFIXES:
-            if folded.endswith(suffix.casefold()) and len(value) > len(suffix):
-                subject = value[: -len(suffix)].strip()
-                if subject and subject not in facets and subject not in pending:
-                    pending.append(subject)
+            folded_suffix = suffix.casefold()
+            if not folded.endswith(folded_suffix) or len(value) <= len(suffix):
+                continue
+            prefix = value[: -len(suffix)]
+            if suffix.isascii() and prefix[-1:].isalnum():
+                continue
+            stripped = prefix.rstrip(" /:-_")
+            if stripped and stripped not in facets:
+                facets.append(stripped)
                 break
+        if stripped is None or stripped == value:
+            break
+        value = stripped
     return tuple(facets)
 
 
 def _normalized_resource(resource: str) -> str:
-    normalized = resource
+    normalized = _MARKDOWN_ESCAPED_PUNCTUATION_RE.sub(r"\1", resource)
     for _ in range(3):
-        decoded = unquote(unescape(normalized))
+        decoded = unquote(
+            unescape(_MARKDOWN_ESCAPED_PUNCTUATION_RE.sub(r"\1", normalized))
+        )
         if decoded == normalized:
             break
         normalized = decoded
     return normalized.strip()
 
 
-def _fragment_supports_facets(fragment: SourceFragment, facets: Iterable[str]) -> bool:
-    searchable = " ".join((*fragment.heading_path, fragment.content)).casefold()
+def _fragment_supports_facets(
+    fragment: SourceFragment, searchable: str, facets: Iterable[str]
+) -> bool:
     matched = False
-    for facet in facets:
+    absent_spans = []
+    for facet in sorted(facets, key=len, reverse=True):
         folded_facet = facet.casefold()
-        cursor = 0
-        while folded_facet:
-            start = searchable.find(folded_facet, cursor)
-            if start < 0:
-                break
+        for start, end in _facet_occurrences(searchable, folded_facet):
             matched = True
-            end = start + len(folded_facet)
+            if any(absent_start <= start and end <= absent_end for absent_start, absent_end in absent_spans):
+                continue
             if not _facet_occurrence_is_absent(searchable, start, end):
                 return True
-            cursor = end
+            absent_spans.append((start, end))
     return matched and _fragment_has_affirmative_evidence(fragment, facets)
+
+
+def _facet_occurrences(text: str, folded_facet: str):
+    if not folded_facet:
+        return
+    if folded_facet.isascii():
+        pattern = re.compile(
+            r"(?<![^\W_])" + re.escape(folded_facet) + r"(?![^\W_])"
+        )
+        for match in pattern.finditer(text):
+            yield match.span()
+        return
+    cursor = 0
+    while True:
+        start = text.find(folded_facet, cursor)
+        if start < 0:
+            return
+        end = start + len(folded_facet)
+        yield start, end
+        cursor = end
 
 
 def _facet_occurrence_is_absent(text: str, start: int, end: int) -> bool:
@@ -206,6 +237,10 @@ def _facet_occurrence_is_absent(text: str, start: int, end: int) -> bool:
         or _CHINESE_ABSENCE_AFTER_RE.search(suffix)
         or _ENGLISH_ABSENCE_BEFORE_RE.search(prefix)
         or _ENGLISH_ABSENCE_AFTER_RE.search(suffix)
+        or (
+            _ENGLISH_DIRECT_MISSING_RE.search(prefix)
+            and _ENGLISH_FOLLOWING_EVIDENCE_NOUN_RE.search(suffix)
+        )
     )
 
 
@@ -261,7 +296,12 @@ class OutlineSection:
     def __post_init__(self) -> None:
         if not isinstance(self.section_id, str) or not _SECTION_ID_RE.fullmatch(self.section_id):
             raise ValueError("OutlineSection section_id must use x.y numbering")
-        if not isinstance(self.title, str) or not self.title or self.title.strip() != self.title:
+        if (
+            not isinstance(self.title, str)
+            or not self.title
+            or self.title.strip() != self.title
+            or any(ord(character) < 32 or ord(character) == 127 for character in self.title)
+        ):
             raise ValueError("OutlineSection title must be a non-empty trimmed string")
         if type(self.order) is not int or self.order < 0:
             raise ValueError("OutlineSection order must be a non-negative integer")
@@ -293,6 +333,7 @@ class ReportOutline:
     template_name: str
     version: str
     sections: Tuple[OutlineSection, ...]
+    _builtin_marker: object = field(default=None, init=False, repr=False, compare=False)
 
     def __post_init__(self) -> None:
         for field_name in ("template_id", "template_name", "version"):
@@ -498,12 +539,14 @@ class TemplateCompiler:
                     allowed_chart_types=tuple(raw["allowed_chart_types"]),
                 )
             )
-        return ReportOutline(
+        outline = ReportOutline(
             template_id=template["template_id"],
             template_name=template["template_name"],
             version=version,
             sections=tuple(sections),
         )
+        object.__setattr__(outline, "_builtin_marker", _BUILTIN_MARKER)
+        return outline
 
     @staticmethod
     def _reject_unsafe_markdown(markdown: str) -> None:
@@ -527,6 +570,11 @@ class TemplateCompiler:
 
 
 class SectionApplicabilityEvaluator:
+    def __init__(self, max_catalog_chars: int = _DEFAULT_MAX_CATALOG_CHARS) -> None:
+        if type(max_catalog_chars) is not int or max_catalog_chars <= 0:
+            raise ValueError("max_catalog_chars must be a positive integer")
+        self.max_catalog_chars = max_catalog_chars
+
     def evaluate(
         self, outline: ReportOutline, catalog: ReportSourceCatalog
     ) -> Mapping[str, SectionDecision]:
@@ -534,11 +582,9 @@ class SectionApplicabilityEvaluator:
             raise ValueError("evaluate requires a ReportOutline")
         if type(catalog) is not ReportSourceCatalog:
             raise ValueError("evaluate requires a ReportSourceCatalog")
+        search_cache = self._build_search_cache(catalog)
         decisions = {}
-        builtin = (
-            outline.version == "1"
-            and _BUILTIN_NAMES.get(outline.template_id) == outline.template_name
-        )
+        builtin = outline._builtin_marker is _BUILTIN_MARKER
         known_order = {fragment.source_ref: index for index, fragment in enumerate(catalog.fragments)}
         for section in reversed(outline.sections):
             if builtin and section.section_id in ("1.0", "1.1", "1.2", "1.3"):
@@ -548,8 +594,10 @@ class SectionApplicabilityEvaluator:
             else:
                 direct_refs = tuple(
                     fragment.source_ref
-                    for fragment in catalog.select(section.evidence_facets, _DECISION_MAX_CHARS)
-                    if _fragment_supports_facets(fragment, section.evidence_facets)
+                    for fragment, searchable in search_cache
+                    if _fragment_supports_facets(
+                        fragment, searchable, section.evidence_facets
+                    )
                 )
                 child_decisions = tuple(
                     decisions[child.section_id] for child in outline.children_of(section.section_id)
@@ -575,3 +623,20 @@ class SectionApplicabilityEvaluator:
             decisions[section.section_id] = decision
         ordered = {section.section_id: decisions[section.section_id] for section in outline.sections}
         return MappingProxyType(ordered)
+
+    def _build_search_cache(
+        self, catalog: ReportSourceCatalog
+    ) -> Tuple[Tuple[SourceFragment, str], ...]:
+        total_chars = 0
+        entries = []
+        for fragment in catalog.fragments:
+            total_chars += len(fragment.content) + sum(
+                len(heading) for heading in fragment.heading_path
+            )
+            if total_chars > self.max_catalog_chars:
+                raise ValueError("catalog exceeds max_catalog_chars")
+            searchable = " ".join(
+                (*fragment.heading_path, fragment.content)
+            ).casefold()
+            entries.append((fragment, searchable))
+        return tuple(entries)

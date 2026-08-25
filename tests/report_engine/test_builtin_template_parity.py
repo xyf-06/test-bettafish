@@ -16,6 +16,16 @@ EXPECTED_TEMPLATES = {
     "特定政策或行业动态舆情分析报告": "policy_industry",
     "突发事件与危机公关舆情报告模板": "crisis_response",
 }
+EXPECTED_VERSION = "1"
+EXPECTED_TOTAL_SECTIONS = 146
+EXPECTED_SECTION_COUNTS = {
+    "brand_reputation": 28,
+    "periodic_monitoring": 21,
+    "public_hotspot": 23,
+    "competitive_landscape": 26,
+    "policy_industry": 23,
+    "crisis_response": 25,
+}
 TOP_RE = re.compile(r"^- \*\*(\d+\.0) (.+)\*\*$")
 CHILD_RE = re.compile(r"^  - (\d+\.[1-9]\d*) (.+)$")
 
@@ -45,11 +55,15 @@ def test_structured_definition_has_exact_version_templates_and_schema():
 
     assert {path.stem for path in TEMPLATE_DIR.glob("*.md")} == set(EXPECTED_TEMPLATES)
     assert set(definition) == {"version", "templates"}
-    assert definition["version"] == "1"
+    assert definition["version"] == EXPECTED_VERSION
     assert type(definition["templates"]) is list
     assert len(definition["templates"]) == 6
     assert [item["template_id"] for item in definition["templates"]] == list(EXPECTED_TEMPLATES.values())
     assert [item["template_name"] for item in definition["templates"]] == list(EXPECTED_TEMPLATES)
+    assert sum(len(item["sections"]) for item in definition["templates"]) == EXPECTED_TOTAL_SECTIONS
+    assert {
+        item["template_id"]: len(item["sections"]) for item in definition["templates"]
+    } == EXPECTED_SECTION_COUNTS
     assert all(set(item) == {"template_id", "template_name", "sections"} for item in definition["templates"])
     section_keys = {
         "section_id",
@@ -71,6 +85,7 @@ def test_every_builtin_section_matches_markdown_order_title_and_parent(template_
     assert outline.template_id == template_id
     assert outline.template_name == template_name
     assert outline.version == "1"
+    assert len(outline.sections) == EXPECTED_SECTION_COUNTS[template_id]
     assert [(item.section_id, item.title, item.parent_id) for item in outline.sections] == markdown_sections
     assert [item.order for item in outline.sections] == list(range(len(outline.sections)))
     assert len({item.section_id for item in outline.sections}) == len(outline.sections)
