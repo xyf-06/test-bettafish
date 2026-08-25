@@ -142,6 +142,8 @@ def test_evidence_id_extraction_rejects_embedded_field_names():
         "non-evidence_id: wrong\n"
         "fake_evidence_id=wrong\n"
         "my-evidence_id: wrong\n"
+        "非evidence_id: wrong\n"
+        "evidence_id: abc/def\n"
         "evidence_id: valid"
     )
     bundle = ReportInputBundle.from_legacy("主题仅限 Acme", [content, "m", "i"], "", "brief")
@@ -235,6 +237,26 @@ def test_forum_ascii_anchor_does_not_match_inside_larger_words():
     ]
 
 
+def test_forum_dedupe_preserves_distinct_raw_evidence_provenance():
+    bundle = ReportInputBundle.from_legacy(
+        "主题仅限 Acme",
+        ["q", "m", "i"],
+        "Acme evidence_id: ABC\n\nacme EVIDENCE_ID: abc\n\nAcme evidence_id: ABC",
+        "brief",
+    )
+
+    fragments = [
+        fragment
+        for fragment in ReportSourceCatalog.build(bundle).fragments
+        if fragment.engine == "forum"
+    ]
+
+    assert [(fragment.source_ref, fragment.evidence_ids) for fragment in fragments] == [
+        ("F1", ("ABC",)),
+        ("F2", ("abc",)),
+    ]
+
+
 def test_select_returns_only_complete_fragments_in_source_order():
     bundle = ReportInputBundle.from_legacy(
         "主题仅限 Acme", ["# Price\nsmall", "# Price\nmedium length", "insight"], "", "brief"
@@ -320,6 +342,10 @@ def test_source_fragment_rejects_invalid_nested_or_non_string_metadata():
         SourceFragment(**dict(kwargs, source_file=object()))
     with pytest.raises(ValueError):
         SourceFragment(**dict(kwargs, content_digest=1))
+    with pytest.raises(ValueError):
+        SourceFragment(**dict(kwargs, end_offset=99))
+    with pytest.raises(ValueError):
+        SourceFragment(**dict(kwargs, start_offset=False, end_offset=True))
 
 
 def test_direct_catalog_requires_engine_namespaces_and_sequential_counters():

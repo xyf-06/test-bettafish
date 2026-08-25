@@ -16,13 +16,14 @@ _TABLE_DIVIDER_RE = re.compile(
 )
 _CITATION_RE = re.compile(r"\[S(\d+)\]")
 _EVIDENCE_ID_RE = re.compile(
-    r"""(?<![A-Za-z0-9_-])
+    r"""(?<![\w-])
     (?P<key_quote>[\"'])?evidence_id(?(key_quote)(?P=key_quote))
     \s*[:=]\s*
     (?:
         (?P<value_quote>[\"'])(?P<quoted>[A-Za-z0-9][A-Za-z0-9._:-]*)(?P=value_quote)
         |(?P<plain>[A-Za-z0-9][A-Za-z0-9._:-]*)
-    )""",
+    )
+    (?=$|\s|[,;，；\]\)}])""",
     re.IGNORECASE | re.VERBOSE,
 )
 _FORUM_FRAGMENT_LIMIT = 1200
@@ -52,10 +53,12 @@ class SourceFragment:
             raise ValueError("SourceFragment source_file must be a string or None")
         if not isinstance(self.content, str) or not self.content:
             raise ValueError("SourceFragment content must be a non-empty string")
-        if not isinstance(self.start_offset, int) or not isinstance(self.end_offset, int):
+        if type(self.start_offset) is not int or type(self.end_offset) is not int:
             raise ValueError("SourceFragment offsets must be integers")
         if self.start_offset < 0 or self.end_offset <= self.start_offset:
             raise ValueError("SourceFragment offsets must be ordered and non-negative")
+        if self.end_offset - self.start_offset != len(self.content):
+            raise ValueError("SourceFragment offsets must span content exactly")
         object.__setattr__(self, "heading_path", _string_tuple(self.heading_path, "heading_path"))
         object.__setattr__(
             self,
@@ -210,10 +213,10 @@ def _build_forum_fragments(document: SourceDocument, bundle: ReportInputBundle) 
         content = document.content[start:end]
         if not any(_matches_anchor(content, term) for term in terms):
             continue
-        normalized = _normalized_content(content)
-        if normalized in seen:
+        content_key = _content_digest(content)
+        if content_key in seen:
             continue
-        seen.add(normalized)
+        seen.add(content_key)
         fragments.append(_new_fragment(document, (), start, end))
     return tuple(fragments)
 
