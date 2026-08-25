@@ -177,8 +177,10 @@ class LLMClient:
 
         try:
             stream = self._create_stream(system_prompt, user_prompt, **kwargs)
+            request_id = self._stream_response_request_id(stream)
             for chunk in stream:
-                request_id = self._chunk_request_id(chunk) or request_id
+                if request_id is None:
+                    request_id = self._chunk_request_id(chunk)
                 chunk_input_tokens, chunk_output_tokens = self._chunk_usage(chunk)
                 input_tokens = chunk_input_tokens if chunk_input_tokens is not None else input_tokens
                 output_tokens = chunk_output_tokens if chunk_output_tokens is not None else output_tokens
@@ -247,6 +249,28 @@ class LLMClient:
         if request_id is not None:
             return request_id
         return getattr(chunk, "request_id", None)
+
+    @staticmethod
+    def _stream_response_request_id(stream: Any) -> Optional[str]:
+        response = getattr(stream, "response", None)
+        headers = getattr(response, "headers", None)
+        if headers is None:
+            return None
+        for header_name in ("x-request-id", "X-Request-ID"):
+            try:
+                request_id = headers.get(header_name)
+            except AttributeError:
+                break
+            if request_id is not None:
+                return request_id
+        try:
+            header_items = headers.items()
+        except AttributeError:
+            return None
+        for header_name, request_id in header_items:
+            if isinstance(header_name, str) and header_name.lower() == "x-request-id":
+                return request_id
+        return None
 
     @staticmethod
     def _chunk_usage(chunk: Any):

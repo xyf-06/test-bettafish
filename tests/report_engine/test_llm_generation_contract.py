@@ -67,6 +67,15 @@ class LegacyCompletions:
         return self.response
 
 
+class StreamWithResponse:
+    def __init__(self, chunks, headers):
+        self._chunks = chunks
+        self.response = SimpleNamespace(headers=headers)
+
+    def __iter__(self):
+        return iter(self._chunks)
+
+
 def client_for(response):
     llm = LLMClient(api_key="test", model_name="test-model")
     completions = CapturingCompletions(response)
@@ -119,6 +128,32 @@ def test_stream_result_prefers_http_request_id_over_completion_id():
     result = llm.stream_invoke_to_result("system", "user")
 
     assert result.request_id == "req-http-1"
+
+
+def test_stream_result_uses_response_header_request_id_over_chunk_fallback():
+    chunk_with_fallback = chunk("hello", request_id="req-chunk-1")
+    stream = StreamWithResponse(
+        (chunk_with_fallback, chunk(finish_reason="stop")),
+        {"x-request-id": "req-header-1"},
+    )
+    llm, _ = client_for(stream)
+
+    result = llm.stream_invoke_to_result("system", "user")
+
+    assert result.request_id == "req-header-1"
+
+
+def test_stream_length_error_uses_response_header_request_id():
+    stream = StreamWithResponse(
+        (chunk("partial"), chunk(finish_reason="length", usage=usage(3, 2))),
+        {"X-Request-ID": "req-header-1"},
+    )
+    llm, _ = client_for(stream)
+
+    with pytest.raises(ReportEngineError) as raised:
+        llm.stream_invoke_to_result("system", "user")
+
+    assert raised.value.details["request_id"] == "req-header-1"
 
 
 def test_stream_result_does_not_treat_completion_id_as_request_id():
