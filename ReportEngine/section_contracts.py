@@ -2,8 +2,10 @@
 
 import json
 import re
+from collections.abc import Mapping as MappingABC
 from dataclasses import dataclass
-from typing import Any, FrozenSet, Tuple
+from types import MappingProxyType
+from typing import Any, FrozenSet, Mapping, Tuple
 
 from ReportEngine.errors import ReportEngineError
 
@@ -17,10 +19,14 @@ _CHART_TYPES = ("bar", "line", "pie")
 SECTION_RESULT_SCHEMA = {
     "type": "object",
     "properties": {
-        "section_id": {"type": "string", "pattern": r"^[1-9]\d*\.(?:0|[1-9]\d*)$"},
+        "section_id": {
+            "type": "string",
+            "pattern": r"^[1-9][0-9]*\.(?:0|[1-9][0-9]*)$",
+        },
         "title": {"type": "string", "minLength": 1},
         "blocks": {
             "type": "array",
+            "minItems": 1,
             "uniqueItems": True,
             "items": {
                 "type": "object",
@@ -29,7 +35,10 @@ SECTION_RESULT_SCHEMA = {
                     "text": {"type": "string", "minLength": 1},
                     "source_refs": {
                         "type": "array",
-                        "items": {"type": "string", "pattern": r"^[QMIF][1-9]\d*$"},
+                        "items": {
+                            "type": "string",
+                            "pattern": r"^[QMIF][1-9][0-9]*$",
+                        },
                         "uniqueItems": True,
                     },
                 },
@@ -43,7 +52,10 @@ SECTION_RESULT_SCHEMA = {
             "items": {
                 "type": "object",
                 "properties": {
-                    "dataset_id": {"type": "string", "pattern": r"^D[1-9]\d*$"},
+                    "dataset_id": {
+                        "type": "string",
+                        "pattern": r"^D[1-9][0-9]*$",
+                    },
                     "title": {"type": "string", "minLength": 1},
                     "visible_columns": {
                         "type": "array",
@@ -62,7 +74,10 @@ SECTION_RESULT_SCHEMA = {
             "items": {
                 "type": "object",
                 "properties": {
-                    "dataset_id": {"type": "string", "pattern": r"^D[1-9]\d*$"},
+                    "dataset_id": {
+                        "type": "string",
+                        "pattern": r"^D[1-9][0-9]*$",
+                    },
                     "chart_type": {"type": "string", "enum": list(_CHART_TYPES)},
                     "title": {"type": "string", "minLength": 1},
                 },
@@ -79,7 +94,7 @@ SECTION_RESULT_SCHEMA = {
 def _strict_scalar(value: Any, field_name: str) -> str:
     if type(value) is not str or not value or value.strip() != value:
         raise ValueError("{} must be a non-empty trimmed string".format(field_name))
-    if any(ord(character) < 32 or ord(character) == 127 for character in value):
+    if any(_is_forbidden_character(character) for character in value):
         raise ValueError("{} contains a control character".format(field_name))
     return value
 
@@ -88,11 +103,20 @@ def _strict_content_text(value: Any) -> str:
     if type(value) is not str or not value or not value.strip():
         raise ValueError("text must be a non-empty string")
     if any(
-        (ord(character) < 32 and character not in ("\n", "\t")) or ord(character) == 127
+        _is_forbidden_character(character, allowed_controls=("\n", "\r", "\t"))
         for character in value
     ):
         raise ValueError("text contains a control character")
     return value
+
+
+def _is_forbidden_character(character: str, allowed_controls=()) -> bool:
+    codepoint = ord(character)
+    return (
+        (codepoint < 32 and character not in allowed_controls)
+        or 127 <= codepoint <= 159
+        or 0xD800 <= codepoint <= 0xDFFF
+    )
 
 
 def _strict_tuple(
@@ -126,6 +150,24 @@ def _strict_frozenset(value: Any, field_name: str) -> FrozenSet[str]:
     if len(items) != len(set(items)):
         raise ValueError("{} must not contain duplicates".format(field_name))
     return frozenset(_strict_scalar(item, field_name) for item in items)
+
+
+def _strict_table_columns(
+    value: Any, allowed_dataset_ids: FrozenSet[str]
+) -> Mapping[str, FrozenSet[str]]:
+    if not isinstance(value, MappingABC):
+        raise ValueError("allowed_table_columns must be a mapping")
+    copied = {}
+    for raw_dataset_id, raw_columns in value.items():
+        dataset_id = _strict_scalar(raw_dataset_id, "allowed_table_columns dataset ID")
+        if _DATASET_ID_RE.fullmatch(dataset_id) is None:
+            raise ValueError("allowed_table_columns contains an invalid dataset ID")
+        if dataset_id not in allowed_dataset_ids:
+            raise ValueError("allowed_table_columns dataset IDs must be allowed")
+        copied[dataset_id] = _strict_frozenset(
+            raw_columns, "allowed_table_columns columns"
+        )
+    return MappingProxyType(copied)
 
 
 @dataclass(frozen=True)
@@ -202,7 +244,7 @@ class SectionGenerationResult:
         if _SECTION_ID_RE.fullmatch(section_id) is None:
             raise ValueError("section_id is invalid")
         title = _strict_scalar(self.title, "title")
-        blocks = _strict_tuple(self.blocks, "blocks", ContentBlock, allow_empty=True)
+        blocks = _strict_tuple(self.blocks, "blocks", ContentBlock, allow_empty=False)
         table_requests = _strict_tuple(
             self.table_requests, "table_requests", TableRequest, allow_empty=True
         )
@@ -222,6 +264,7 @@ class SectionValidationContext:
     expected_title: str
     allowed_source_refs: FrozenSet[str]
     allowed_dataset_ids: FrozenSet[str]
+    allowed_table_columns: Mapping[str, FrozenSet[str]]
     allowed_chart_types: FrozenSet[str]
     allowed_content_types: FrozenSet[str]
     requires_fact: bool
@@ -233,6 +276,7 @@ class SectionValidationContext:
         title = _strict_scalar(self.expected_title, "expected_title")
         source_refs = _strict_frozenset(self.allowed_source_refs, "allowed_source_refs")
         dataset_ids = _strict_frozenset(self.allowed_dataset_ids, "allowed_dataset_ids")
+        table_columns = _strict_table_columns(self.allowed_table_columns, dataset_ids)
         chart_types = _strict_frozenset(self.allowed_chart_types, "allowed_chart_types")
         content_types = _strict_frozenset(
             self.allowed_content_types, "allowed_content_types"
@@ -259,6 +303,7 @@ class SectionValidationContext:
         object.__setattr__(self, "expected_title", title)
         object.__setattr__(self, "allowed_source_refs", source_refs)
         object.__setattr__(self, "allowed_dataset_ids", dataset_ids)
+        object.__setattr__(self, "allowed_table_columns", table_columns)
         object.__setattr__(self, "allowed_chart_types", chart_types)
         object.__setattr__(self, "allowed_content_types", content_types)
 

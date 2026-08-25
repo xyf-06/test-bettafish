@@ -64,9 +64,12 @@ class SectionValidator:
 
         table_dataset_ids = set()
         for request in result.table_requests:
+            allowed_columns = context.allowed_table_columns.get(request.dataset_id)
             if (
                 request.dataset_id not in context.allowed_dataset_ids
                 or request.dataset_id in table_dataset_ids
+                or allowed_columns is None
+                or not set(request.visible_columns) <= allowed_columns
             ):
                 cls._reject_chart_data()
             if not request.visible_columns or len(request.visible_columns) != len(
