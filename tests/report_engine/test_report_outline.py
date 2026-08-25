@@ -1,3 +1,4 @@
+import json
 from dataclasses import FrozenInstanceError, replace
 from types import MappingProxyType
 
@@ -176,9 +177,14 @@ def test_custom_compiler_accepts_numbered_headings_and_never_infers_charts_or_su
         "## 1.0 [run](javascript:alert(1))",
         "## 1.0 [run](jav&#x61;script:alert(1))",
         "## 1.0 [remote](https\\://example.com/x)",
+        "## 1.0 [remote\\]](https://example.com/x)",
+        "## 1.0 ![remote\\]](https://example.com/x.png)",
+        "## 1.0 [[nested]](https://example.com/x)",
+        "## 1.0 <https://example.com/x>",
         "## 1.0 ![remote](https\\:\\/\\/example.com/x.png)",
         "## 1.0 [mixed](h&#x74;tps\\%3A\\%2F\\%2Fexample.com/x)",
         "## 1.0 [remote][source]\n[source]: https\\://example.com/x",
+        "## 1.0 ordinary title\n[local]: docs/report.md",
         "## 1.0 \x00hidden",
         "## 1.0 hidden\x1fcontrol",
         "## 1.0 hidden\x7fcontrol",
@@ -208,10 +214,10 @@ def test_custom_compiler_preserves_ordinary_text_that_is_not_html(title):
     assert outline.section("1.0").title == title
 
 
-def test_custom_compiler_allows_safe_local_markdown_resources():
-    outline = TemplateCompiler().compile_custom("## 1.0 [本地文档](docs/report.md)")
+def test_custom_compiler_allows_safe_ordinary_bracket_prose():
+    outline = TemplateCompiler().compile_custom("## 1.0 [本地文档] 说明")
 
-    assert outline.section("1.0").title == "[本地文档](docs/report.md)"
+    assert outline.section("1.0").title == "[本地文档] 说明"
 
 
 def test_builtin_applicability_keeps_summary_system_required_and_matches_demographics_strictly():
@@ -400,7 +406,15 @@ def test_general_negative_word_does_not_discard_affirmative_demographic_evidence
 
 @pytest.mark.parametrize(
     "absence",
-    ("No risk data", "Risk data unavailable", "Risk was not reported"),
+    (
+        "No risk data",
+        "Risk data unavailable",
+        "Risk was not reported",
+        "Risk has no data",
+        "Risk information was not collected",
+        "Risk statistics unavailable",
+        "# Risk\nHas no data",
+    ),
 )
 def test_missing_risk_evidence_is_not_applicable(absence):
     outline = TemplateCompiler().compile_custom("## 2.0 Risk")
@@ -421,6 +435,38 @@ def test_direct_negative_risk_finding_is_applicable_evidence():
 
     assert decision.status is Applicability.APPLICABLE
     assert decision.source_refs == ("Q1",)
+
+
+@pytest.mark.parametrize("finding", ("无明显风险", "没有重大风险"))
+def test_substantive_chinese_negative_risk_findings_are_applicable(finding):
+    outline = TemplateCompiler().compile_custom("## 2.0 风险")
+
+    decision = SectionApplicabilityEvaluator().evaluate(
+        outline, _catalog(query=finding)
+    )["2.0"]
+
+    assert decision.status is Applicability.APPLICABLE
+    assert decision.source_refs == ("Q1",)
+
+
+@pytest.mark.parametrize(
+    "absence",
+    (
+        "无风险数据",
+        "没有风险数据",
+        "风险数据缺失",
+        "风险信息未采集",
+        "# 风险\n没有数据",
+    ),
+)
+def test_missing_chinese_risk_evidence_is_not_applicable(absence):
+    outline = TemplateCompiler().compile_custom("## 2.0 风险")
+
+    decision = SectionApplicabilityEvaluator().evaluate(
+        outline, _catalog(query=absence)
+    )["2.0"]
+
+    assert decision.status is Applicability.NOT_APPLICABLE
 
 
 def test_parent_applicability_aggregates_known_child_refs_in_catalog_order_without_duplicates():
@@ -521,6 +567,36 @@ def test_custom_facets_keep_full_titles_and_strip_only_purpose_suffixes(title, f
 
 
 @pytest.mark.parametrize(
+    "title,absence,unrelated,relevant",
+    (
+        ("Risk", "No risk data", "brisk rose 35%", "risk score rose 35%"),
+        (
+            "Age distribution",
+            "No age distribution data",
+            "late stage rose 35%",
+            "18-24岁占35%",
+        ),
+        ("AI", "No AI data", "said adoption rose 35%", "AI-driven adoption rose 35%"),
+    ),
+)
+def test_affirmative_fallback_uses_token_aware_clause_association(
+    title, absence, unrelated, relevant
+):
+    outline = TemplateCompiler().compile_custom("## 2.0 " + title)
+
+    absent = SectionApplicabilityEvaluator().evaluate(
+        outline, _catalog(query=absence + ", " + unrelated)
+    )["2.0"]
+    present = SectionApplicabilityEvaluator().evaluate(
+        outline, _catalog(query=absence + ", " + relevant)
+    )["2.0"]
+
+    assert absent.status is Applicability.NOT_APPLICABLE
+    assert present.status is Applicability.APPLICABLE
+    assert present.source_refs == ("Q1",)
+
+
+@pytest.mark.parametrize(
     "template_name,version",
     (
         ("企业品牌声誉分析报告模板", "1"),
@@ -547,6 +623,45 @@ def test_copy_of_compiler_builtin_does_not_retain_trusted_provenance():
     decision = SectionApplicabilityEvaluator().evaluate(copied, _catalog())["1.0"]
 
     assert decision.status is not Applicability.SYSTEM_REQUIRED
+
+
+@pytest.mark.parametrize("mutate_sections", (False, True))
+def test_alternate_definition_path_cannot_mint_trusted_builtin_outlines(
+    tmp_path, mutate_sections
+):
+    bundled = TemplateCompiler().definition_path
+    definition = json.loads(bundled.read_text(encoding="utf-8"))
+    if mutate_sections:
+        for template in definition["templates"]:
+            template["sections"] = [
+                {
+                    "section_id": "1.0",
+                    "title": "Attacker summary",
+                    "parent_id": None,
+                    "required_when_applicable": True,
+                    "evidence_facets": ["attacker-only"],
+                    "allowed_content_types": ["fact"],
+                    "allowed_chart_types": [],
+                }
+            ]
+    copied_path = tmp_path / "structured_templates.v1.json"
+    copied_path.write_text(json.dumps(definition, ensure_ascii=False), encoding="utf-8")
+
+    outline = TemplateCompiler(copied_path).load_builtin("brand_reputation")
+    decision = SectionApplicabilityEvaluator().evaluate(outline, _catalog())["1.0"]
+
+    assert decision.status is not Applicability.SYSTEM_REQUIRED
+
+
+def test_bundled_definition_digest_mismatch_fails_explicitly(monkeypatch):
+    import ReportEngine.report_outline as report_outline
+
+    monkeypatch.setattr(
+        report_outline, "_BUILTIN_DEFINITION_CANONICAL_SHA256", "0" * 64
+    )
+
+    with pytest.raises(ValueError, match="digest"):
+        TemplateCompiler().load_builtin("brand_reputation")
 
 
 @pytest.mark.parametrize("title", ("bad\x00title", "bad\ttitle", "bad\x1ftitle", "bad\x7ftitle"))

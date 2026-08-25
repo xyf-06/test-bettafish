@@ -1,15 +1,14 @@
 """Versioned, immutable report outlines and evidence applicability decisions."""
 
+import hashlib
 import json
 import re
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from enum import Enum
-from html import unescape
 from pathlib import Path
 from types import MappingProxyType
 from typing import Iterable, Optional, Tuple
-from urllib.parse import unquote
 
 from ReportEngine.source_catalog import ReportSourceCatalog, SourceFragment
 
@@ -27,11 +26,13 @@ _PROCESSING_INSTRUCTION_RE = re.compile(r"<\s*\?", re.IGNORECASE)
 _SCRIPT_TOKEN_RE = re.compile(r"<\s*/?\s*script\b", re.IGNORECASE)
 _EVENT_HANDLER_RE = re.compile(r"\bon[A-Za-z]+\s*=", re.IGNORECASE)
 _FENCED_BLOCK_RE = re.compile(r"^[ \t]{0,3}(?:`{3,}|~{3,})", re.MULTILINE)
-_MARKDOWN_RESOURCE_RE = re.compile(r"!?\[[^\]]*\]\(\s*<?([^\s)>]+)", re.IGNORECASE)
-_REFERENCE_RESOURCE_RE = re.compile(r"^[ \t]*\[[^\]]+\]:[ \t]*<?([^\s>]+)", re.MULTILINE)
-_REMOTE_RESOURCE_RE = re.compile(r"^(?:[A-Za-z][A-Za-z0-9+.-]*:|//)", re.IGNORECASE)
 _MARKDOWN_ESCAPED_PUNCTUATION_RE = re.compile(
     r"\\([!\"#$%&'()*+,\-./:;<=>?@\[\\\]^_`{|}~])"
+)
+_INLINE_RESOURCE_SYNTAX_RE = re.compile(r"\]\s*\(")
+_REFERENCE_DEFINITION_RE = re.compile(r"^[ \t]{0,3}\[[^\r\n]*\]\s*:", re.MULTILINE)
+_REMOTE_AUTOLINK_RE = re.compile(
+    r"<\s*(?:[A-Za-z][A-Za-z0-9+.-]*:|//)[^>\r\n]*>", re.IGNORECASE
 )
 
 _CONTENT_TYPES = frozenset(("fact", "interpretation", "recommendation", "limitation"))
@@ -45,6 +46,12 @@ _BUILTIN_IDENTITIES = (
     ("crisis_response", "突发事件与危机公关舆情报告模板"),
 )
 _BUILTIN_MARKER = object()
+_BUILTIN_DEFINITION_PATH = (
+    Path(__file__).with_name("report_template") / "structured_templates.v1.json"
+).resolve()
+_BUILTIN_DEFINITION_CANONICAL_SHA256 = (
+    "c2dd9f076e01b76ec7f8649f6df3473e0800e940783b07b2d90428846e497c5c"
+)
 _DEFINITION_KEYS = frozenset(("version", "templates"))
 _TEMPLATE_KEYS = frozenset(("template_id", "template_name", "sections"))
 _SECTION_KEYS = frozenset(
@@ -86,14 +93,24 @@ _CUSTOM_TITLE_SUFFIXES = (
     "详情",
 )
 _CLAUSE_BOUNDARY_RE = re.compile(r"[，,。；;！？!?\r\n]")
+_CHINESE_EVIDENCE_NOUNS = r"(?:数据|信息|统计|样本|记录|证据)"
 _CHINESE_ABSENCE_BEFORE_RE = re.compile(
-    r"(?:没有|暂无|缺失|未获得|未采集|未提供|未披露|缺少|不可用|无)"
-    r"[^，,。；;！？!?\r\n]{0,16}$"
+    r"(?:没有|暂无|缺少|无)\s*" + _CHINESE_EVIDENCE_NOUNS
+    + r"(?:用于|关于|针对)?[^，,。；;！？!?\r\n]{0,12}$"
 )
 _CHINESE_ABSENCE_AFTER_RE = re.compile(
-    r"^[^，,。；;！？!?\r\n]{0,16}"
-    r"(?:没有|暂无|缺失|未获得|未采集|未提供|未披露|缺少|不可用|"
-    r"无(?:数据|统计|样本|信息))"
+    r"^\s*(?:"
+    + _CHINESE_EVIDENCE_NOUNS
+    + r"(?:为|是)?(?:缺失|未获得|未采集|未提供|未披露|不可用)|"
+    r"(?:没有|暂无|缺少|无)\s*"
+    + _CHINESE_EVIDENCE_NOUNS
+    + r")"
+)
+_CHINESE_DIRECT_MISSING_RE = re.compile(
+    r"(?:没有|暂无|未获得|未采集|未提供|未披露|缺少|无)\s*$"
+)
+_CHINESE_FOLLOWING_EVIDENCE_NOUN_RE = re.compile(
+    r"^[^，,。；;！？!?\r\n]{0,12}" + _CHINESE_EVIDENCE_NOUNS
 )
 _ENGLISH_EVIDENCE_NOUNS = r"(?:data|information|statistics|samples|records)"
 _ENGLISH_ABSENCE_BEFORE_RE = re.compile(
@@ -102,9 +119,14 @@ _ENGLISH_ABSENCE_BEFORE_RE = re.compile(
     re.IGNORECASE,
 )
 _ENGLISH_ABSENCE_AFTER_RE = re.compile(
-    r"^\s+(?:" + _ENGLISH_EVIDENCE_NOUNS + r"\s+)?"
+    r"^\s+(?:"
+    r"(?:has|have|had)\s+no\s+" + _ENGLISH_EVIDENCE_NOUNS + r"|"
+    + _ENGLISH_EVIDENCE_NOUNS
+    + r"\s+(?:(?:is|are|was|were)\s+)?(?:not\s+available|unavailable|"
+    r"not\s+provided|not\s+reported|not\s+collected|missing)|"
     r"(?:(?:is|are|was|were)\s+)?(?:not\s+available|unavailable|"
-    r"not\s+provided|not\s+reported|no\s+data|missing)\b",
+    r"not\s+provided|not\s+reported|missing)"
+    r")\b",
     re.IGNORECASE,
 )
 _ENGLISH_DIRECT_MISSING_RE = re.compile(r"\b(?:no|missing)\s*$", re.IGNORECASE)
@@ -112,11 +134,21 @@ _ENGLISH_FOLLOWING_EVIDENCE_NOUN_RE = re.compile(
     r"^[a-z0-9 _-]{0,32}\b" + _ENGLISH_EVIDENCE_NOUNS + r"\b",
     re.IGNORECASE,
 )
-_ABSENCE_TERM_RE = re.compile(
-    r"没有|暂无|缺失|未获得|未采集|未提供|未披露|缺少|不可用|"
-    r"无(?:数据|统计|样本|信息)|"
-    r"\b(?:not\s+available|unavailable|not\s+provided|not\s+reported|"
-    r"no\s+data|no\s+samples|missing)\b",
+_CHINESE_CONTENT_ABSENCE_RE = re.compile(
+    r"(?:"
+    + _CHINESE_EVIDENCE_NOUNS
+    + r"(?:为|是)?(?:缺失|未获得|未采集|未提供|未披露|不可用)|"
+    r"(?:没有|暂无|缺少|无)\s*"
+    + _CHINESE_EVIDENCE_NOUNS
+    + r")"
+)
+_ENGLISH_CONTENT_ABSENCE_RE = re.compile(
+    r"(?:\b" + _ENGLISH_EVIDENCE_NOUNS
+    + r"\b\s+(?:(?:is|are|was|were)\s+)?(?:not\s+available|unavailable|"
+    r"not\s+provided|not\s+reported|not\s+collected|missing)\b)|"
+    r"^\s*(?:(?:has|have|had)\s+no\s+" + _ENGLISH_EVIDENCE_NOUNS + r"|"
+    r"(?:(?:is|are|was|were)\s+)?(?:not\s+available|unavailable|"
+    r"not\s+provided|not\s+reported|missing))\b",
     re.IGNORECASE,
 )
 _ADVERSATIVE_BOUNDARY_RE = re.compile(
@@ -178,22 +210,16 @@ def _title_evidence_facets(title: str) -> Tuple[str, ...]:
     return tuple(facets)
 
 
-def _normalized_resource(resource: str) -> str:
-    normalized = _MARKDOWN_ESCAPED_PUNCTUATION_RE.sub(r"\1", resource)
-    for _ in range(3):
-        decoded = unquote(
-            unescape(_MARKDOWN_ESCAPED_PUNCTUATION_RE.sub(r"\1", normalized))
-        )
-        if decoded == normalized:
-            break
-        normalized = decoded
-    return normalized.strip()
+def _normalize_markdown_punctuation(markdown: str) -> str:
+    return _MARKDOWN_ESCAPED_PUNCTUATION_RE.sub(r"\1", markdown)
 
 
 def _fragment_supports_facets(
     fragment: SourceFragment, searchable: str, facets: Iterable[str]
 ) -> bool:
     matched = False
+    heading_matched = False
+    heading_end = len(" ".join(fragment.heading_path))
     absent_spans = []
     for facet in sorted(facets, key=len, reverse=True):
         folded_facet = facet.casefold()
@@ -201,10 +227,22 @@ def _fragment_supports_facets(
             matched = True
             if any(absent_start <= start and end <= absent_end for absent_start, absent_end in absent_spans):
                 continue
+            if heading_end and end <= heading_end:
+                heading_matched = True
+                continue
             if not _facet_occurrence_is_absent(searchable, start, end):
                 return True
             absent_spans.append((start, end))
+    if heading_matched and not _content_has_evidence_absence(fragment.content):
+        return True
     return matched and _fragment_has_affirmative_evidence(fragment, facets)
+
+
+def _content_has_evidence_absence(content: str) -> bool:
+    return bool(
+        _CHINESE_CONTENT_ABSENCE_RE.search(content)
+        or _ENGLISH_CONTENT_ABSENCE_RE.search(content)
+    )
 
 
 def _facet_occurrences(text: str, folded_facet: str):
@@ -241,6 +279,10 @@ def _facet_occurrence_is_absent(text: str, start: int, end: int) -> bool:
             _ENGLISH_DIRECT_MISSING_RE.search(prefix)
             and _ENGLISH_FOLLOWING_EVIDENCE_NOUN_RE.search(suffix)
         )
+        or (
+            _CHINESE_DIRECT_MISSING_RE.search(prefix)
+            and _CHINESE_FOLLOWING_EVIDENCE_NOUN_RE.search(suffix)
+        )
     )
 
 
@@ -256,16 +298,31 @@ def _fragment_has_affirmative_evidence(
         for subclause in _ADVERSATIVE_BOUNDARY_RE.split(clause)
     )
     for clause in clauses:
-        if not clause.strip() or _ABSENCE_TERM_RE.search(clause):
+        if not clause.strip() or _clause_has_absent_facet(clause, facets):
             continue
         folded_clause = clause.casefold()
-        clause_routes_facet = any(token in folded_clause for token in subject_tokens)
+        clause_routes_facet = any(
+            _text_matches_facet(folded_clause, token) for token in subject_tokens
+        )
         age_semantic = age_routed and bool(_AGE_RANGE_RE.search(clause))
         if _CONCRETE_STATISTIC_RE.search(clause) and (
             clause_routes_facet or age_semantic
         ):
             return True
     return False
+
+
+def _clause_has_absent_facet(clause: str, facets: Iterable[str]) -> bool:
+    folded_clause = clause.casefold()
+    for facet in sorted(facets, key=len, reverse=True):
+        for start, end in _facet_occurrences(folded_clause, facet.casefold()):
+            if _facet_occurrence_is_absent(folded_clause, start, end):
+                return True
+    return False
+
+
+def _text_matches_facet(text: str, folded_facet: str) -> bool:
+    return next(_facet_occurrences(text, folded_facet), None) is not None
 
 
 def _facet_subject_tokens(facets: Iterable[str]) -> Tuple[str, ...]:
@@ -421,7 +478,7 @@ class SectionDecision:
 class TemplateCompiler:
     def __init__(self, definition_path=None, expected_version: str = "1") -> None:
         if definition_path is None:
-            definition_path = Path(__file__).with_name("report_template") / "structured_templates.v1.json"
+            definition_path = _BUILTIN_DEFINITION_PATH
         try:
             path = Path(definition_path)
         except TypeError as exc:
@@ -432,10 +489,12 @@ class TemplateCompiler:
         self.expected_version = expected_version
 
     def load_builtin(self, name: str) -> ReportOutline:
-        definition = self._load_definition()
+        definition, trusted = self._load_definition()
         for template in definition["templates"]:
             if name in (template["template_id"], template["template_name"]):
-                return self._compile_template(template, definition["version"])
+                return self._compile_template(
+                    template, definition["version"], trusted=trusted
+                )
         raise KeyError(name)
 
     def compile_custom(self, markdown: str) -> ReportOutline:
@@ -476,7 +535,7 @@ class TemplateCompiler:
             )
         return ReportOutline("custom", "custom", "1", tuple(sections))
 
-    def _load_definition(self) -> Mapping:
+    def _load_definition(self) -> Tuple[Mapping, bool]:
         try:
             with self.definition_path.open("r", encoding="utf-8") as stream:
                 definition = json.load(stream)
@@ -500,7 +559,18 @@ class TemplateCompiler:
             raise ValueError("template names must be unique")
         if set(identities) != set(_BUILTIN_IDENTITIES):
             raise ValueError("structured template definition contains unexpected templates")
-        return definition
+        bundled = self.definition_path.resolve() == _BUILTIN_DEFINITION_PATH
+        digest = hashlib.sha256(
+            json.dumps(
+                definition,
+                ensure_ascii=False,
+                sort_keys=True,
+                separators=(",", ":"),
+            ).encode("utf-8")
+        ).hexdigest()
+        if bundled and digest != _BUILTIN_DEFINITION_CANONICAL_SHA256:
+            raise ValueError("bundled structured template definition digest does not match")
+        return definition, bundled
 
     @staticmethod
     def _validate_template_mapping(template) -> None:
@@ -514,7 +584,9 @@ class TemplateCompiler:
             raise ValueError("template sections must be a non-empty list")
 
     @staticmethod
-    def _compile_template(template, version: str) -> ReportOutline:
+    def _compile_template(
+        template, version: str, trusted: bool = False
+    ) -> ReportOutline:
         sections = []
         for order, raw in enumerate(template["sections"]):
             if type(raw) is not dict or set(raw) != _SECTION_KEYS:
@@ -545,28 +617,32 @@ class TemplateCompiler:
             version=version,
             sections=tuple(sections),
         )
-        object.__setattr__(outline, "_builtin_marker", _BUILTIN_MARKER)
+        if trusted:
+            object.__setattr__(outline, "_builtin_marker", _BUILTIN_MARKER)
         return outline
 
     @staticmethod
     def _reject_unsafe_markdown(markdown: str) -> None:
+        normalized = _normalize_markdown_punctuation(markdown)
         if (
-            _HTML_TAG_RE.search(markdown)
-            or _RAW_HTML_DECLARATION_RE.search(markdown)
-            or _PROCESSING_INSTRUCTION_RE.search(markdown)
-            or _SCRIPT_TOKEN_RE.search(markdown)
+            _HTML_TAG_RE.search(normalized)
+            or _RAW_HTML_DECLARATION_RE.search(normalized)
+            or _PROCESSING_INSTRUCTION_RE.search(normalized)
+            or _SCRIPT_TOKEN_RE.search(normalized)
         ):
             raise ValueError("custom Markdown cannot contain HTML")
-        if re.search(r"javascript\s*:", markdown, re.IGNORECASE):
+        if re.search(r"javascript\s*:", normalized, re.IGNORECASE):
             raise ValueError("custom Markdown cannot contain executable resources")
-        if _EVENT_HANDLER_RE.search(markdown):
+        if _EVENT_HANDLER_RE.search(normalized):
             raise ValueError("custom Markdown cannot contain event handlers")
-        if _FENCED_BLOCK_RE.search(markdown):
+        if _FENCED_BLOCK_RE.search(normalized):
             raise ValueError("custom Markdown cannot contain fenced blocks")
-        resources = (*_MARKDOWN_RESOURCE_RE.findall(markdown), *_REFERENCE_RESOURCE_RE.findall(markdown))
-        for resource in resources:
-            if _REMOTE_RESOURCE_RE.match(_normalized_resource(resource)):
-                raise ValueError("custom Markdown cannot contain remote or executable resources")
+        if (
+            _INLINE_RESOURCE_SYNTAX_RE.search(normalized)
+            or _REFERENCE_DEFINITION_RE.search(normalized)
+            or _REMOTE_AUTOLINK_RE.search(normalized)
+        ):
+            raise ValueError("custom Markdown cannot contain resource syntax")
 
 
 class SectionApplicabilityEvaluator:
