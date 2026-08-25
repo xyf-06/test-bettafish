@@ -94,6 +94,31 @@ def test_fixed_script_string_with_boundary_like_text_is_allowed():
 
 
 @pytest.mark.parametrize(
+    "raw_text_tag",
+    ("title", "textarea", "xmp", "iframe", "noembed", "noframes"),
+)
+def test_raw_text_elements_cannot_supply_missing_real_body(raw_text_tag):
+    assert_invalid(
+        "<!doctype html><html><head></head><{0}><body></body></{0}></html>".format(
+            raw_text_tag
+        )
+    )
+
+
+def test_plaintext_cannot_supply_missing_real_body():
+    assert_invalid(
+        "<!doctype html><html><head></head><plaintext><body></body></plaintext></html>"
+    )
+
+
+def test_real_body_after_raw_text_element_is_allowed():
+    ReportIntegrityValidator.validate_raw_html(
+        "<!doctype html><html><head></head><textarea><body></textarea>"
+        "<body>report</body></html>"
+    )
+
+
+@pytest.mark.parametrize(
     "html_text",
     (
         "```html\n" + complete_html(),
@@ -134,6 +159,10 @@ def test_unsafe_or_unresolved_html_is_rejected(html_text):
         '<iframe srcdoc="<script>window.alert(1)</script>"></iframe>',
         '<svg><rect fill="url(https://cdn.example/fill.svg)"></rect></svg>',
         '<svg><rect filter="url(//cdn.example/filter.svg)"></rect></svg>',
+        '<svg><script href="https://cdn.example/script.js"></script></svg>',
+        '<svg><script xlink:href="https://cdn.example/script.js"></script></svg>',
+        '<svg><feImage href="https://cdn.example/image.png"></feImage></svg>',
+        '<svg><feImage xlink:href="//cdn.example/image.png"></feImage></svg>',
     ),
 )
 def test_resource_bearing_urls_are_rejected_everywhere(body):
@@ -154,6 +183,35 @@ def test_navigation_anchors_and_safe_data_images_are_allowed():
             '<a href="#details">Details</a>'
             '<img src="data:image/png;base64,iVBORw0KGgo=">'
         )
+    )
+
+
+def test_svg_internal_fragments_and_safe_raster_data_images_are_allowed():
+    ReportIntegrityValidator.validate_raw_html(
+        complete_html(
+            '<svg><use href="#symbol"></use><feImage href="#image"></feImage>'
+            '<feImage href="data:image/png;base64,iVBORw0KGgo="></feImage></svg>'
+        )
+    )
+
+
+@pytest.mark.parametrize(
+    "href",
+    (
+        "java\nscript:alert(1)",
+        "java\tscript:alert(1)",
+        "java&#x0A;script:alert(1)",
+        "ftp://source.example/report",
+        "/relative-report.html",
+    ),
+)
+def test_navigation_urls_reject_control_character_schemes_and_unsafe_schemes(href):
+    assert_invalid(complete_html('<a href="' + href + '">unsafe</a>'))
+
+
+def test_single_safe_data_image_srcset_candidate_with_descriptor_is_allowed():
+    ReportIntegrityValidator.validate_raw_html(
+        complete_html('<img srcset="data:image/png;base64,iVBORw0KGgo= 1x">')
     )
 
 

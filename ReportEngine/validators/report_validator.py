@@ -12,6 +12,19 @@ class _DocumentLexer(HTMLParser):
     """Record real document-boundary tokens without repairing the HTML."""
 
     _BOUNDARY_TAGS = frozenset(("html", "head", "body"))
+    _RAW_TEXT_TAGS = frozenset(
+        (
+            "script",
+            "style",
+            "title",
+            "textarea",
+            "xmp",
+            "iframe",
+            "noembed",
+            "noframes",
+            "plaintext",
+        )
+    )
 
     def __init__(self):
         HTMLParser.__init__(self, convert_charrefs=True)
@@ -19,13 +32,23 @@ class _DocumentLexer(HTMLParser):
         self.doctypes = []
         self.trailing_content = False
         self._after_html = False
+        self._raw_text_tag = None
 
     def handle_starttag(self, tag, attrs):
+        if self._raw_text_tag is not None:
+            return
         self._mark_trailing_markup()
+        if tag in self._RAW_TEXT_TAGS:
+            self._raw_text_tag = tag
+            return
         if tag in self._BOUNDARY_TAGS:
             self.boundary_events.append(("start", tag))
 
     def handle_endtag(self, tag):
+        if self._raw_text_tag is not None:
+            if tag == self._raw_text_tag and tag != "plaintext":
+                self._raw_text_tag = None
+            return
         self._mark_trailing_markup()
         if tag in self._BOUNDARY_TAGS:
             self.boundary_events.append(("end", tag))
@@ -33,26 +56,38 @@ class _DocumentLexer(HTMLParser):
             self._after_html = True
 
     def handle_startendtag(self, tag, attrs):
+        if self._raw_text_tag is not None:
+            return
         self._mark_trailing_markup()
         if tag in self._BOUNDARY_TAGS:
             self.boundary_events.append(("startend", tag))
 
     def handle_data(self, data):
+        if self._raw_text_tag is not None:
+            return
         if self._after_html and data.strip():
             self.trailing_content = True
 
     def handle_comment(self, data):
+        if self._raw_text_tag is not None:
+            return
         self._mark_trailing_markup()
 
     def handle_decl(self, decl):
+        if self._raw_text_tag is not None:
+            return
         self._mark_trailing_markup()
         if decl.strip().lower().startswith("doctype"):
             self.doctypes.append(decl)
 
     def handle_pi(self, data):
+        if self._raw_text_tag is not None:
+            return
         self._mark_trailing_markup()
 
     def unknown_decl(self, data):
+        if self._raw_text_tag is not None:
+            return
         self._mark_trailing_markup()
 
     def _mark_trailing_markup(self):
@@ -98,7 +133,13 @@ class ReportIntegrityValidator:
     }
     _NAVIGATION_TAGS = frozenset(("a", "area"))
     _IMAGE_DATA_ATTRIBUTES = frozenset(
-        (("img", "src"), ("img", "srcset"), ("image", "href"), ("image", "xlink:href"))
+        (
+            ("img", "src"),
+            ("image", "href"),
+            ("image", "xlink:href"),
+            ("feimage", "href"),
+            ("feimage", "xlink:href"),
+        )
     )
     _SAFE_DATA_IMAGE_RE = re.compile(
         r"\Adata:image/(?:png|jpeg|gif|webp|avif|bmp)(?:;[a-z0-9!#$&^_.+-]+=[^,;]+)*(?:;base64)?,[a-z0-9+/=_.%-]*\Z",
@@ -109,6 +150,7 @@ class ReportIntegrityValidator:
         re.IGNORECASE,
     )
     _CSS_IMPORT_RE = re.compile(r"@import\b", re.IGNORECASE)
+    _ASCII_CONTROL_RE = re.compile(r"[\x00-\x20\x7f]+")
 
     @classmethod
     def validate_raw_html(cls, html_text):
@@ -170,6 +212,10 @@ class ReportIntegrityValidator:
                         normalized_name,
                         value,
                     )
+                elif cls._is_svg_url_attribute(tag, normalized_name):
+                    if tag.name == "script":
+                        cls._reject("HTML contains unsupported SVG script")
+                    cls._reject_resource_url(tag.name, normalized_name, value)
                 elif (
                     normalized_name == "href"
                     and tag.name in cls._NAVIGATION_TAGS
@@ -192,7 +238,12 @@ class ReportIntegrityValidator:
 
     @classmethod
     def _reject_resource_url(cls, tag_name, attribute_name, resource):
-        normalized = str(resource).strip().lower()
+        if tag_name == "img" and attribute_name == "srcset":
+            if cls._is_safe_data_srcset(resource):
+                return
+            cls._reject("HTML contains external resource")
+
+        normalized = cls._normalize_url(resource)
         if not normalized or normalized.startswith("#"):
             return
         if (
@@ -204,7 +255,7 @@ class ReportIntegrityValidator:
 
     @classmethod
     def _reject_css_url(cls, resource):
-        normalized = str(resource).strip().lower()
+        normalized = cls._normalize_url(resource)
         if (
             normalized
             and not normalized.startswith("#")
@@ -214,9 +265,32 @@ class ReportIntegrityValidator:
 
     @classmethod
     def _reject_navigation_url(cls, resource):
-        normalized = str(resource).strip().lower()
-        if normalized.startswith(("javascript:", "vbscript:", "data:")):
-            cls._reject("HTML contains unsafe navigation")
+        normalized = cls._normalize_url(resource)
+        if not normalized or normalized.startswith("#"):
+            return
+        if normalized.startswith(("http:", "https:", "mailto:")):
+            return
+        cls._reject("HTML contains unsafe navigation")
+
+    @classmethod
+    def _is_svg_url_attribute(cls, tag, attribute_name):
+        return (
+            attribute_name in ("href", "xlink:href")
+            and tag.find_parent("svg") is not None
+        )
+
+    @classmethod
+    def _is_safe_data_srcset(cls, resource):
+        parts = str(resource).strip().lower().rsplit(None, 1)
+        return (
+            len(parts) == 2
+            and parts[1] == "1x"
+            and cls._SAFE_DATA_IMAGE_RE.match(parts[0]) is not None
+        )
+
+    @classmethod
+    def _normalize_url(cls, resource):
+        return cls._ASCII_CONTROL_RE.sub("", str(resource)).lower()
 
     @classmethod
     def _reject_event_attributes(cls, document):
