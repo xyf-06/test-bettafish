@@ -4,10 +4,12 @@ Unified OpenAI-compatible LLM client for the Report Engine, with retry support.
 
 import os
 import sys
-from typing import Any, Dict, Optional, Generator
+from dataclasses import dataclass
+from typing import Any, Dict, Generator, Optional
 from loguru import logger
 
 from openai import OpenAI
+from ReportEngine.errors import ReportEngineError, llm_error
 
 current_dir = os.path.dirname(os.path.abspath(__file__))
 project_root = os.path.dirname(os.path.dirname(current_dir))
@@ -24,6 +26,17 @@ except ImportError:
         return decorator
 
     LLM_RETRY_CONFIG = None
+
+
+@dataclass(frozen=True)
+class LLMGenerationResult:
+    """A completed streaming LLM response with terminal metadata."""
+
+    text: str
+    finish_reason: Optional[str]
+    input_tokens: Optional[int]
+    output_tokens: Optional[int]
+    request_id: Optional[str]
 
 
 class LLMClient:
@@ -77,6 +90,36 @@ class LLMClient:
             return self.validate_response(response.choices[0].message.content)
         return ""
 
+    def _create_stream(self, system_prompt: str, user_prompt: str, **kwargs):
+        """Create an OpenAI-compatible stream with supported options only."""
+        messages = [
+            {"role": "system", "content": system_prompt},
+            {"role": "user", "content": user_prompt},
+        ]
+        allowed_keys = {
+            "temperature",
+            "top_p",
+            "presence_penalty",
+            "frequency_penalty",
+            "max_tokens",
+            "stream_options",
+        }
+        extra_params = {
+            key: value for key, value in kwargs.items()
+            if key in allowed_keys and value is not None
+        }
+        extra_params["stream"] = True
+        extra_params.setdefault("stream_options", {"include_usage": True})
+        timeout = kwargs.get("timeout", self.timeout)
+
+        return self.client.chat.completions.create(
+            model=self.model_name,
+            messages=messages,
+            timeout=timeout,
+            extra_body={"thinking": {"type": "disabled"}},
+            **extra_params,
+        )
+
     def stream_invoke(self, system_prompt: str, user_prompt: str, **kwargs) -> Generator[str, None, None]:
         """
         流式调用LLM，逐步返回响应内容
@@ -89,26 +132,8 @@ class LLMClient:
         Yields:
             响应文本块（str）
         """
-        messages = [
-            {"role": "system", "content": system_prompt},
-            {"role": "user", "content": user_prompt},
-        ]
-
-        allowed_keys = {"temperature", "top_p", "presence_penalty", "frequency_penalty"}
-        extra_params = {key: value for key, value in kwargs.items() if key in allowed_keys and value is not None}
-        # 强制使用流式
-        extra_params["stream"] = True
-
-        timeout = kwargs.pop("timeout", self.timeout)
-
         try:
-            stream = self.client.chat.completions.create(
-                model=self.model_name,
-                messages=messages,
-                timeout=timeout,
-                extra_body={"thinking": {"type": "disabled"}},
-                **extra_params,
-            )
+            stream = self._create_stream(system_prompt, user_prompt, **kwargs)
             
             for chunk in stream:
                 if chunk.choices and len(chunk.choices) > 0:
@@ -118,8 +143,69 @@ class LLMClient:
         except Exception as e:
             logger.error(f"流式请求失败: {str(e)}")
             raise e
-    
-    @with_retry(LLM_RETRY_CONFIG)
+
+    def stream_invoke_to_result(
+        self, system_prompt: str, user_prompt: str, **kwargs
+    ) -> LLMGenerationResult:
+        """Collect a complete stream and retain its terminal completion metadata."""
+        text_parts = []
+        finish_reason = None
+        input_tokens = None
+        output_tokens = None
+        request_id = None
+
+        try:
+            stream = self._create_stream(system_prompt, user_prompt, **kwargs)
+            for chunk in stream:
+                request_id = self._chunk_request_id(chunk) or request_id
+                chunk_input_tokens, chunk_output_tokens = self._chunk_usage(chunk)
+                input_tokens = chunk_input_tokens if chunk_input_tokens is not None else input_tokens
+                output_tokens = chunk_output_tokens if chunk_output_tokens is not None else output_tokens
+
+                choices = getattr(chunk, "choices", None) or []
+                if not choices:
+                    continue
+                choice = choices[0]
+                chunk_finish_reason = getattr(choice, "finish_reason", None)
+                if chunk_finish_reason is not None:
+                    finish_reason = chunk_finish_reason
+                delta = getattr(choice, "delta", None)
+                content = getattr(delta, "content", None) if delta else None
+                if content:
+                    text_parts.append(content)
+        except ReportEngineError:
+            raise
+        except Exception as error:
+            raise llm_error(
+                "LLM_STREAM_INCOMPLETE",
+                retryable=self._is_retryable_stream_error(error),
+                details=self._stream_error_details(error),
+            ) from error
+
+        result = LLMGenerationResult(
+            text="".join(text_parts),
+            finish_reason=finish_reason,
+            input_tokens=input_tokens,
+            output_tokens=output_tokens,
+            request_id=request_id,
+        )
+        if finish_reason in (None, "stop"):
+            return result
+        if finish_reason == "length":
+            raise llm_error(
+                "LLM_OUTPUT_TRUNCATED",
+                retryable=True,
+                details={
+                    "finish_reason": finish_reason,
+                    "input_tokens": input_tokens,
+                    "output_tokens": output_tokens,
+                    "request_id": request_id,
+                },
+            )
+        if finish_reason == "content_filter":
+            raise llm_error("LLM_CONTENT_FILTERED")
+        raise llm_error("LLM_FINISH_REASON_UNKNOWN")
+
     def stream_invoke_to_string(self, system_prompt: str, user_prompt: str, **kwargs) -> str:
         """
         流式调用LLM并安全地拼接为完整字符串（避免UTF-8多字节字符截断）
@@ -132,15 +218,39 @@ class LLMClient:
         Returns:
             完整的响应字符串
         """
-        # 以字节形式收集所有块
-        byte_chunks = []
-        for chunk in self.stream_invoke(system_prompt, user_prompt, **kwargs):
-            byte_chunks.append(chunk.encode('utf-8'))
-        
-        # 拼接所有字节，然后一次性解码
-        if byte_chunks:
-            return b''.join(byte_chunks).decode('utf-8', errors='replace')
-        return ""
+        return self.stream_invoke_to_result(system_prompt, user_prompt, **kwargs).text
+
+    @staticmethod
+    def _chunk_request_id(chunk: Any) -> Optional[str]:
+        return getattr(chunk, "id", None) or getattr(chunk, "request_id", None)
+
+    @staticmethod
+    def _chunk_usage(chunk: Any):
+        usage = getattr(chunk, "usage", None)
+        if usage is None:
+            return None, None
+        return (
+            getattr(usage, "prompt_tokens", None) or getattr(usage, "input_tokens", None),
+            getattr(usage, "completion_tokens", None) or getattr(usage, "output_tokens", None),
+        )
+
+    @staticmethod
+    def _stream_error_status(error: Exception) -> Optional[int]:
+        status = getattr(error, "status_code", None)
+        if status is None:
+            response = getattr(error, "response", None)
+            status = getattr(response, "status_code", None)
+        return status if isinstance(status, int) else None
+
+    @classmethod
+    def _is_retryable_stream_error(cls, error: Exception) -> bool:
+        status = cls._stream_error_status(error)
+        return status is None or status in {408, 409, 429} or status >= 500
+
+    @classmethod
+    def _stream_error_details(cls, error: Exception) -> Dict[str, Any]:
+        status = cls._stream_error_status(error)
+        return {"status_code": status} if status is not None else {}
 
     @staticmethod
     def validate_response(response: Optional[str]) -> str:
