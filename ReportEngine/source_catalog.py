@@ -23,7 +23,7 @@ _EVIDENCE_ID_RE = re.compile(
         (?P<value_quote>[\"'])(?P<quoted>[A-Za-z0-9][A-Za-z0-9._:-]*)(?P=value_quote)
         |(?P<plain>[A-Za-z0-9][A-Za-z0-9._:-]*)
     )
-    (?=$|\s|[,;，；\]\)}])""",
+    (?![A-Za-z0-9._:/-])""",
     re.IGNORECASE | re.VERBOSE,
 )
 _FORUM_FRAGMENT_LIMIT = 1200
@@ -383,10 +383,6 @@ def _dedupe_ordered(values: Iterable[str]) -> Tuple[str, ...]:
             seen.add(value)
             result.append(value)
     return tuple(result)
-
-
-def _normalized_content(content: str) -> str:
-    return re.sub(r"\s+", " ", content).strip().casefold()
 
 
 def _matches_anchor(content: str, term: str) -> bool:

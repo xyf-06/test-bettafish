@@ -128,13 +128,15 @@ def test_evidence_id_extraction_accepts_common_delimited_forms_in_order():
         'evidence_id: "gamma"\n'
         '"evidence_id": "delta"\n'
         "'evidence_id'='epsilon'\n"
+        "evidence_id: zeta。\n"
+        "evidence_id: eta``\n"
         "evidence_id: alpha"
     )
     bundle = ReportInputBundle.from_legacy("主题仅限 Acme", [content, "m", "i"], "", "brief")
 
     fragment = ReportSourceCatalog.build(bundle).fragment("Q1")
 
-    assert fragment.evidence_ids == ("alpha", "beta", "gamma", "delta", "epsilon")
+    assert fragment.evidence_ids == ("alpha", "beta", "gamma", "delta", "epsilon", "zeta", "eta")
 
 
 def test_evidence_id_extraction_rejects_embedded_field_names():
