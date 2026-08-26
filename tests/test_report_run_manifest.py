@@ -217,3 +217,13 @@ def test_old_flat_directory_reports_cannot_unlock_a_new_run(tmp_path):
     assert set(inspection.pending_engines) == set(ENGINES)
     with pytest.raises(Exception):
         coordinator.load_inputs(RUN_ID, QUERY)
+
+
+def test_report_engine_manifest_can_be_created_and_loaded(tmp_path):
+    store = RunManifestStore(tmp_path)
+
+    created = store.create_running(RUN_ID, "report", QUERY)
+    loaded = store.load(RUN_ID, "report")
+
+    assert created.engine == "report"
+    assert loaded == created

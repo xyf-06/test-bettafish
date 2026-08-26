@@ -1,16 +1,18 @@
-import json
 from pathlib import Path
+import threading
 
 import pytest
 from flask import Flask
 
 import ReportEngine.flask_interface as report_api
-from ReportEngine.run_manifest import ReportRunCoordinator
+from ReportEngine.run_manifest import ReportInputBundle, ReportRunCoordinator
+from ReportEngine.state import ReportState, SectionRunState
 from SingleEngineApp.run_state import RunManifestStore
 
 
 RUN_ID = "20260825_171411_44d80f8f2f87"
 QUERY = "分析瑞幸八月新品内容及大众反馈情况"
+REAL_THREAD = threading.Thread
 
 
 def _write_dependencies(tmp_path):
@@ -39,6 +41,7 @@ class FakeReportAgent:
         self.root = Path(root)
         self.fail = fail
         self.calls = 0
+        self.state = None
 
     def generate_report(
         self,
@@ -61,10 +64,16 @@ class FakeReportAgent:
         state = output / f"{task_id}.json"
         html = f"<html><body>{query}</body></html>"
         report.write_text(html, encoding="utf-8")
-        state.write_text(
-            json.dumps({"task_id": task_id, "query": query, "status": "completed"}),
-            encoding="utf-8",
+        report_state = ReportState(task_id=task_id, query=query)
+        report_state.mark_processing()
+        report_state.section_states["1.0"] = SectionRunState(
+            "1.0", required=True, status="validated"
         )
+        report_state.mark_rendering()
+        report_state.mark_render_validated()
+        report_state.mark_completed(report)
+        report_state.save_to_file(state)
+        self.state = report_state
         return {
             "html_content": html,
             "report_filename": report.name,
@@ -73,6 +82,20 @@ class FakeReportAgent:
             "state_filepath": str(state),
             "state_relative_path": state.relative_to(self.root).as_posix(),
         }
+
+
+class BarrierFakeReportAgent(FakeReportAgent):
+    def __init__(self, root, published, release):
+        super().__init__(root)
+        self.published = published
+        self.release = release
+
+    def generate_report(self, **kwargs):
+        kwargs.pop("progress_callback", None)
+        result = super().generate_report(**kwargs)
+        self.published.set()
+        assert self.release.wait(5), "test did not release generated artifacts"
+        return result
 
 
 class ImmediateThread:
@@ -190,3 +213,37 @@ def test_completed_result_recovers_from_manifest_after_memory_is_cleared(api, mo
     assert status.get_json()["current_task"]["status"] == "completed"
     assert result.status_code == 200
     assert QUERY in result.get_data(as_text=True)
+
+
+def test_cancelled_publication_never_becomes_completed_manifest(api, monkeypatch):
+    client, store, _, tmp_path = api
+    store.create_running(RUN_ID, "report", QUERY, total_paragraphs=1)
+    task = report_api.ReportTask(QUERY, RUN_ID)
+    monkeypatch.setattr(report_api, "current_task", task)
+    published = threading.Event()
+    release = threading.Event()
+    agent = BarrierFakeReportAgent(tmp_path, published, release)
+    monkeypatch.setattr(report_api, "report_agent", agent)
+    input_bundle = ReportInputBundle(
+        reports=["Q", "M", "I"],
+        report_paths=("q", "m", "i"),
+        forum_logs="",
+    )
+    worker = REAL_THREAD(
+        target=report_api.run_report_generation,
+        args=(task, QUERY, input_bundle),
+    )
+    worker.start()
+    assert published.wait(5), "agent did not publish test artifacts"
+
+    response = client.post(f"/api/report/cancel/{RUN_ID}")
+    release.set()
+    worker.join(5)
+
+    assert not worker.is_alive()
+    assert response.status_code == 200
+    manifest = store.load(RUN_ID, "report")
+    assert manifest.status == "failed"
+    assert manifest.error_code == "REPORT_CANCELLED"
+    assert not (tmp_path / "final_reports" / f"{RUN_ID}.html").exists()
+    assert not (tmp_path / "final_reports" / f"{RUN_ID}.json").exists()

@@ -14,7 +14,7 @@ from typing import Any, Callable, Mapping, MutableMapping, Optional
 
 
 SCHEMA_VERSION = 1
-ALLOWED_ENGINES = frozenset({"query", "media", "insight"})
+ALLOWED_ENGINES = frozenset({"query", "media", "insight", "report"})
 ALLOWED_STATUSES = frozenset({"running", "completed", "failed"})
 RUN_ID_PATTERN = re.compile(r"^[A-Za-z0-9_-]{8,80}$")
 MANIFEST_KEYS = frozenset(
@@ -402,4 +402,3 @@ def decide_run_action(
     if manifest is not None and manifest.status in {"running", "failed"}:
         return "status"
     return "start" if auto_search and bool(str(query).strip()) else "wait"
-

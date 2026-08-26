@@ -1,5 +1,6 @@
 from pathlib import Path
 from types import SimpleNamespace
+import threading
 
 import pytest
 from flask import Flask
@@ -7,6 +8,7 @@ from flask import Flask
 from ReportEngine.errors import ReportEngineError
 from ReportEngine import flask_interface
 from ReportEngine.run_manifest import ReportInputBundle, ReportRunCoordinator
+from ReportEngine.state import ReportState, SectionRunState
 from SingleEngineApp.run_state import RunManifestStore
 
 
@@ -17,11 +19,8 @@ QUERY = "test query"
 class SuccessfulAgent:
     def __init__(self, root, *, completed=True):
         self.root = Path(root)
-        self.state = SimpleNamespace(
-            status="completed" if completed else "validated",
-            render_status="validated",
-            integrity_validated=True,
-        )
+        self.completed = completed
+        self.state = None
 
     def generate_report(self, **kwargs):
         kwargs["progress_callback"](
@@ -33,12 +32,27 @@ class SuccessfulAgent:
                 "omitted_section_count": 1,
             }
         )
+        return self._publish(kwargs)
+
+    def _publish(self, kwargs):
         output = self.root / "final_reports"
         output.mkdir(exist_ok=True)
         report = output / f"{kwargs['task_id']}.html"
         state = output / f"{kwargs['task_id']}.json"
         report.write_text("<!doctype html><html><body>ok</body></html>", encoding="utf-8")
-        state.write_text("{}", encoding="utf-8")
+        report_state = ReportState(task_id=kwargs["task_id"], query=kwargs["query"])
+        report_state.mark_processing()
+        report_state.section_states["1.0"] = SectionRunState(
+            "1.0", required=True, status="validated"
+        )
+        report_state.mark_rendering()
+        report_state.mark_render_validated()
+        if self.completed:
+            report_state.mark_completed(report)
+        else:
+            report_state.status = "validated"
+        report_state.save_to_file(state)
+        self.state = report_state
         return {
             "html_content": report.read_text(encoding="utf-8"),
             "report_filename": report.name,
@@ -47,6 +61,28 @@ class SuccessfulAgent:
             "state_filepath": str(state),
             "state_relative_path": f"final_reports/{state.name}",
         }
+
+
+class BarrierAgent(SuccessfulAgent):
+    def __init__(self, root, published, release):
+        super().__init__(root)
+        self.published = published
+        self.release = release
+
+    def generate_report(self, **kwargs):
+        kwargs["progress_callback"](
+            {
+                "section_id": "1.0",
+                "status": "validated",
+                "applicable_section_count": 1,
+                "validated_section_count": 1,
+                "omitted_section_count": 0,
+            }
+        )
+        result = self._publish(kwargs)
+        self.published.set()
+        assert self.release.wait(5), "test did not release generated artifacts"
+        return result
 
 
 class FailingAgent:
@@ -153,6 +189,7 @@ def test_uncompleted_agent_state_cannot_claim_returned_files(report_api, monkeyp
     assert task.html_content == ""
     assert task.report_file_path == ""
     assert store.load(RUN_ID, "report").status == "failed"
+    assert list((root / "final_reports").glob(f"{RUN_ID}.*")) == []
 
 
 def test_required_section_error_is_exposed_without_html(report_api, monkeypatch):
@@ -240,3 +277,145 @@ def test_download_requires_manifest_bound_state_file(report_api):
 
     assert response.status_code == 400
     assert response.get_json()["error_code"] == "REPORT_NOT_READY"
+
+
+@pytest.mark.parametrize("tamper", ("arbitrary", "task_id", "query", "path"))
+def test_completed_recovery_rejects_unbound_or_tampered_state(
+    report_api, tamper, monkeypatch
+):
+    client, store, root = report_api
+    task = running_task(store)
+    flask_interface.run_report_generation(task, QUERY, bundle())
+    report_path = Path(task.report_file_path)
+    state_path = Path(task.state_file_path)
+    if tamper == "arbitrary":
+        state_path.write_text("{}", encoding="utf-8")
+    else:
+        replacement_report = report_path
+        replacement_task_id = RUN_ID
+        replacement_query = QUERY
+        if tamper == "task_id":
+            replacement_task_id = "20260826_other_report"
+        elif tamper == "query":
+            replacement_query = "other query"
+        else:
+            replacement_report = root / "final_reports" / "other-report.html"
+            replacement_report.write_text("other", encoding="utf-8")
+        replacement = ReportState(
+            task_id=replacement_task_id, query=replacement_query
+        )
+        replacement.mark_processing()
+        replacement.section_states["1.0"] = SectionRunState(
+            "1.0", required=True, status="validated"
+        )
+        replacement.mark_rendering()
+        replacement.mark_render_validated()
+        replacement.mark_completed(replacement_report)
+        replacement.save_to_file(state_path)
+    monkeypatch.setattr(flask_interface, "current_task", None)
+
+    response = client.get(f"/api/report/result/{RUN_ID}")
+    progress = client.get(f"/api/report/progress/{RUN_ID}").get_json()["task"]
+
+    assert response.status_code == 400
+    assert response.get_json()["error_code"] == "REPORT_NOT_READY"
+    assert progress["status"] != "completed"
+    assert progress["error_code"] == "REPORT_NOT_READY"
+
+
+def test_cancellation_after_agent_publication_cleans_only_owned_artifacts(
+    report_api, monkeypatch
+):
+    client, store, root = report_api
+    task = running_task(store)
+    published = threading.Event()
+    release = threading.Event()
+    agent = BarrierAgent(root, published, release)
+    monkeypatch.setattr(flask_interface, "report_agent", agent)
+    output = root / "final_reports"
+    output.mkdir(exist_ok=True)
+    prior_report = output / "prior-report.html"
+    prior_state = output / "prior-report.json"
+    prior_report.write_text("prior", encoding="utf-8")
+    prior_state.write_text("prior", encoding="utf-8")
+    worker = threading.Thread(
+        target=flask_interface.run_report_generation,
+        args=(task, QUERY, bundle()),
+    )
+    worker.start()
+    assert published.wait(5), "agent did not publish test artifacts"
+
+    cancelled = client.post(f"/api/report/cancel/{RUN_ID}")
+    release.set()
+    worker.join(5)
+
+    assert not worker.is_alive()
+    assert cancelled.status_code == 200
+    assert task.status == "cancelled"
+    manifest = store.load(RUN_ID, "report")
+    assert manifest.status == "failed"
+    assert manifest.error_code == "REPORT_CANCELLED"
+    assert prior_report.read_text(encoding="utf-8") == "prior"
+    assert prior_state.read_text(encoding="utf-8") == "prior"
+    assert not (output / f"{RUN_ID}.html").exists()
+    assert not (output / f"{RUN_ID}.json").exists()
+
+
+def test_cancellation_cannot_reverse_completed_manifest(report_api):
+    client, store, _ = report_api
+    task = running_task(store)
+    flask_interface.run_report_generation(task, QUERY, bundle())
+    report_path = Path(task.report_file_path)
+    state_path = Path(task.state_file_path)
+
+    response = client.post(f"/api/report/cancel/{RUN_ID}")
+
+    assert response.status_code == 409
+    assert response.get_json()["error_code"] == "REPORT_NOT_CANCELLABLE"
+    assert task.status == "completed"
+    assert store.load(RUN_ID, "report").status == "completed"
+    assert report_path.is_file()
+    assert state_path.is_file()
+
+
+def test_failed_run_never_deletes_preexisting_same_run_artifacts(
+    report_api, monkeypatch
+):
+    _, store, root = report_api
+    output = root / "final_reports"
+    output.mkdir(exist_ok=True)
+    prior_report = output / f"{RUN_ID}.html"
+    prior_state_path = output / f"{RUN_ID}.json"
+    prior_report.write_text("prior report", encoding="utf-8")
+    prior_state = ReportState(task_id=RUN_ID, query=QUERY)
+    prior_state.mark_processing()
+    prior_state.section_states["1.0"] = SectionRunState(
+        "1.0", required=True, status="validated"
+    )
+    prior_state.mark_rendering()
+    prior_state.mark_render_validated()
+    prior_state.mark_completed(prior_report)
+    prior_state.save_to_file(prior_state_path)
+
+    class ReusedArtifactAgent:
+        state = prior_state
+
+        def generate_report(self, **_kwargs):
+            self.state.status = "validated"
+            return {
+                "html_content": "prior report",
+                "report_filename": prior_report.name,
+                "report_filepath": str(prior_report),
+                "report_relative_path": f"final_reports/{prior_report.name}",
+                "state_filepath": str(prior_state_path),
+                "state_relative_path": f"final_reports/{prior_state_path.name}",
+            }
+
+    task = running_task(store)
+    monkeypatch.setattr(flask_interface, "report_agent", ReusedArtifactAgent())
+
+    flask_interface.run_report_generation(task, QUERY, bundle())
+
+    assert task.status == "error"
+    assert prior_report.read_text(encoding="utf-8") == "prior report"
+    assert prior_state_path.is_file()

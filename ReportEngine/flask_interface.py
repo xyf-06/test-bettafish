@@ -15,6 +15,7 @@ from loguru import logger
 from .agent import ReportAgent, create_agent
 from .errors import ReportEngineError
 from .run_manifest import ReportInputBundle, ReportRunCoordinator
+from .state import ReportState
 from .utils.config import settings
 from SingleEngineApp.run_state import RunManifest, RunManifestStore, RunStateError
 
@@ -160,7 +161,7 @@ class ReportTask:
 
 
 def _manifest_task(manifest: RunManifest) -> Dict[str, Any]:
-    status = {
+    manifest_status = {
         "running": "running",
         "completed": "completed",
         "failed": "error",
@@ -172,6 +173,8 @@ def _manifest_task(manifest: RunManifest) -> Dict[str, Any]:
             artifact_ready = True
         except RunStateError:
             artifact_ready = False
+    binding_failed = manifest.status == "completed" and not artifact_ready
+    status = "error" if binding_failed else manifest_status
     report_path = manifest.report_path if artifact_ready else ""
     return {
         "task_id": manifest.run_id,
@@ -179,8 +182,10 @@ def _manifest_task(manifest: RunManifest) -> Dict[str, Any]:
         "query": manifest.query,
         "status": status,
         "progress": 100 if status == "completed" else 0 if status == "error" else 10,
-        "error_message": manifest.error_message,
-        "error_code": manifest.error_code,
+        "error_message": (
+            "报告尚未通过发布校验" if binding_failed else manifest.error_message
+        ),
+        "error_code": "REPORT_NOT_READY" if binding_failed else manifest.error_code,
         "created_at": manifest.created_at,
         "updated_at": manifest.updated_at,
         "has_result": artifact_ready,
@@ -226,7 +231,7 @@ def _load_completed_report(run_id: str) -> tuple[RunManifest, Path, str]:
         return candidate
 
     report_path = bound_file(manifest.report_path, "RUN_REPORT_MISSING", ".html")
-    bound_file(manifest.state_path, "RUN_STATE_INVALID", ".json")
+    state_path = bound_file(manifest.state_path, "RUN_STATE_INVALID", ".json")
     content = report_path.read_bytes()
     if hashlib.sha256(content).hexdigest() != manifest.content_digest:
         raise RunStateError("RUN_REPORT_DIGEST_MISMATCH", "最终报告摘要不匹配")
@@ -234,7 +239,44 @@ def _load_completed_report(run_id: str) -> tuple[RunManifest, Path, str]:
         html = content.decode("utf-8")
     except UnicodeDecodeError as exc:
         raise RunStateError("RUN_STATE_INVALID", "最终报告不是有效 UTF-8") from exc
+    _validate_completed_state(
+        state_path, report_path, manifest.run_id, manifest.query
+    )
     return manifest, report_path, html
+
+
+def _validate_completed_state(
+    state_path: Path,
+    report_path: Path,
+    task_id: str,
+    query: str,
+) -> ReportState:
+    try:
+        state = ReportState.load_from_file(state_path)
+        state_report_path = Path(state.final_report_path)
+        required_validated = all(
+            not section.required or section.status == "validated"
+            for section in state.section_states.values()
+        )
+        valid = (
+            state.schema_version == 2
+            and state.task_id == task_id
+            and state.query == query
+            and state.status == "completed"
+            and state.render_status == "validated"
+            and state.integrity_validated is True
+            and not state.temporary_report_path
+            and bool(state.final_report_path)
+            and state_report_path.resolve() == report_path.resolve()
+            and required_validated
+        )
+    except Exception as exc:
+        raise RunStateError(
+            "RUN_STATE_INVALID", "最终报告状态无法验证"
+        ) from exc
+    if not valid:
+        raise RunStateError("RUN_STATE_INVALID", "最终报告状态绑定无效")
+    return state
 
 
 def _safe_manifest_path(run_id: str) -> str:
@@ -297,7 +339,9 @@ def _agent_generate_kwargs(
     return kwargs
 
 
-def _agent_publication_validated(result: Dict[str, Any]) -> bool:
+def _agent_publication_validated(
+    result: Dict[str, Any], task: ReportTask, query: str
+) -> bool:
     required = {
         "html_content",
         "report_filename",
@@ -318,14 +362,75 @@ def _agent_publication_validated(result: Dict[str, Any]) -> bool:
         or not state_path.is_file()
     ):
         return False
+    try:
+        persisted_state = _validate_completed_state(
+            state_path,
+            report_path,
+            task.run_id,
+            query,
+        )
+    except (AttributeError, RunStateError):
+        return False
     agent_state = getattr(report_agent, "state", None)
-    if agent_state is None:
-        return True
     return (
-        getattr(agent_state, "status", None) == "completed"
+        agent_state is not None
+        and getattr(agent_state, "status", None) == "completed"
         and getattr(agent_state, "render_status", None) == "validated"
         and getattr(agent_state, "integrity_validated", None) is True
+        and persisted_state.task_id == agent_state.task_id
+        and persisted_state.query == agent_state.query
     )
+
+
+def _output_artifact_snapshot() -> frozenset[Path]:
+    output_dir = (
+        report_coordinator.project_root / settings.OUTPUT_DIR
+    ).resolve()
+    try:
+        return frozenset(path.resolve() for path in output_dir.iterdir() if path.is_file())
+    except FileNotFoundError:
+        return frozenset()
+
+
+def _owned_result_paths(
+    result: Dict[str, Any],
+    task: ReportTask,
+    preexisting: frozenset[Path],
+) -> tuple[Path, ...]:
+    if type(result) is not dict:
+        return ()
+    allowed_dir = (
+        report_coordinator.project_root / settings.OUTPUT_DIR
+    ).resolve()
+    owned = []
+    for key, suffix in (("report_filepath", ".html"), ("state_filepath", ".json")):
+        value = result.get(key)
+        if type(value) is not str or not value:
+            return ()
+        candidate = Path(value).resolve()
+        try:
+            candidate.relative_to(allowed_dir)
+        except ValueError:
+            return ()
+        if (
+            candidate.suffix.lower() != suffix
+            or candidate.name.startswith(".")
+            or task.run_id not in candidate.name
+            or candidate in preexisting
+        ):
+            return ()
+        owned.append(candidate)
+    return tuple(owned)
+
+
+def _cleanup_owned_artifacts(paths: tuple[Path, ...]) -> None:
+    for path in paths:
+        try:
+            path.unlink()
+        except FileNotFoundError:
+            pass
+        except OSError:
+            logger.exception("Failed to clean owned report artifact path={}", path)
 
 
 def run_report_generation(
@@ -335,6 +440,8 @@ def run_report_generation(
     custom_template: str = "",
 ):
     """在后台线程中运行报告生成"""
+    owned_paths: tuple[Path, ...] = ()
+    preexisting_artifacts = _output_artifact_snapshot()
     try:
         with task_lock:
             task.update_status("running", 10)
@@ -349,39 +456,52 @@ def run_report_generation(
                 task, query, input_bundle, custom_template, on_progress
             )
         )
-        if not _agent_publication_validated(generation_result):
+        owned_paths = _owned_result_paths(
+            generation_result, task, preexisting_artifacts
+        )
+        if not _agent_publication_validated(generation_result, task, query):
             raise ReportEngineError(
                 "REPORT_NOT_READY",
                 "report agent did not complete validated publication",
             )
 
-        manifest_store.mark_completed(
-            task.run_id,
-            "report",
-            query=query,
-            report_path=generation_result["report_filepath"],
-            state_path=generation_result["state_filepath"],
-            completed_paragraphs=1,
-            total_paragraphs=1,
-        )
         with task_lock:
             if task.status == "cancelled":
-                raise ReportEngineError("REPORT_CANCELLED", "report task was cancelled")
-            task.html_content = generation_result["html_content"]
-            task.report_file_path = generation_result["report_filepath"]
-            task.report_file_relative_path = generation_result["report_relative_path"]
-            task.report_file_name = generation_result["report_filename"]
-            task.state_file_path = generation_result["state_filepath"]
-            task.state_file_relative_path = generation_result["state_relative_path"]
-            task.report_validated = True
-            task.manifest_path = _safe_manifest_path(task.run_id)
-            task.update_status("completed", 100)
+                cancelled = True
+            else:
+                cancelled = False
+                manifest_store.mark_completed(
+                    task.run_id,
+                    "report",
+                    query=query,
+                    report_path=generation_result["report_filepath"],
+                    state_path=generation_result["state_filepath"],
+                    completed_paragraphs=1,
+                    total_paragraphs=1,
+                )
+                task.html_content = generation_result["html_content"]
+                task.report_file_path = generation_result["report_filepath"]
+                task.report_file_relative_path = generation_result["report_relative_path"]
+                task.report_file_name = generation_result["report_filename"]
+                task.state_file_path = generation_result["state_filepath"]
+                task.state_file_relative_path = generation_result["state_relative_path"]
+                task.report_validated = True
+                task.manifest_path = _safe_manifest_path(task.run_id)
+                task.update_status("completed", 100)
+        if cancelled:
+            _cleanup_owned_artifacts(owned_paths)
+            _mark_report_manifest_failed(task, query, "REPORT_CANCELLED")
+            return
 
     except ReportEngineError as exc:
         logger.error(
             "Report generation failed code={} task_id={}", exc.code, task.task_id
         )
+        _cleanup_owned_artifacts(owned_paths)
         with task_lock:
+            if task.status == "cancelled":
+                _mark_report_manifest_failed(task, query, "REPORT_CANCELLED")
+                return
             task.html_content = ""
             task.report_file_path = ""
             task.report_file_relative_path = ""
@@ -395,7 +515,11 @@ def run_report_generation(
         _mark_report_manifest_failed(task, query, exc.code)
     except Exception:
         logger.exception("Unexpected report generation failure task_id={}", task.task_id)
+        _cleanup_owned_artifacts(owned_paths)
         with task_lock:
+            if task.status == "cancelled":
+                _mark_report_manifest_failed(task, query, "REPORT_CANCELLED")
+                return
             task.html_content = ""
             task.report_file_path = ""
             task.report_file_relative_path = ""
@@ -706,27 +830,32 @@ def cancel_task(task_id: str):
     try:
         with task_lock:
             if current_task and current_task.task_id == task_id:
-                if current_task.status == "running":
-                    current_task.update_status(
-                        "cancelled",
-                        current_task.progress,
-                        "用户取消任务",
+                if current_task.status != "running":
+                    return jsonify({
+                        'success': False,
+                        'error_code': 'REPORT_NOT_CANCELLABLE',
+                        'error': '报告任务已结束，无法取消',
+                    }), 409
+                current_task.update_status(
+                    "cancelled",
+                    current_task.progress,
+                    "用户取消任务",
+                    error_code="REPORT_CANCELLED",
+                )
+                current_task.html_content = ""
+                current_task.report_file_path = ""
+                current_task.report_file_relative_path = ""
+                current_task.report_file_name = ""
+                current_task.report_validated = False
+                existing = manifest_store.load(task_id, "report")
+                if existing is not None and existing.status == "running":
+                    manifest_store.mark_failed(
+                        task_id,
+                        "report",
+                        query=existing.query,
                         error_code="REPORT_CANCELLED",
+                        error_message="用户取消任务",
                     )
-                    current_task.html_content = ""
-                    current_task.report_file_path = ""
-                    current_task.report_file_relative_path = ""
-                    current_task.report_file_name = ""
-                    current_task.report_validated = False
-                    existing = manifest_store.load(task_id, "report")
-                    if existing is not None and existing.status == "running":
-                        manifest_store.mark_failed(
-                            task_id,
-                            "report",
-                            query=existing.query,
-                            error_code="REPORT_CANCELLED",
-                            error_message="用户取消任务",
-                        )
                 return jsonify({
                     'success': True,
                     'message': '任务已取消'
