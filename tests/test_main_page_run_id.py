@@ -105,3 +105,32 @@ def test_report_log_uses_cursor_snapshots_and_formats_structured_entries():
     assert "typeof entry === 'string'" in format_entry
     legacy_string_branch = format_entry.split("typeof entry === 'string'", 1)[1]
     assert "entry" not in legacy_string_branch.split(";", 1)[0]
+
+
+def test_report_task_status_builds_safe_dom_nodes_for_server_values():
+    render = function_body("renderTaskStatus")
+    update = function_body("updateTaskProgressStatus")
+
+    assert "document.createElement" in render
+    assert "textContent" in render
+    assert "innerHTML" not in render
+    assert "`" not in render
+    assert "taskArea.replaceChildren(renderTaskStatus(task))" in update
+    assert "taskArea.innerHTML = renderTaskStatus(task)" not in update
+    for field in (
+        "task.task_id",
+        "task.query",
+        "task.error_message",
+        "task.report_file_path",
+        "task.report_file_name",
+        "task.current_section_id",
+    ):
+        assert field in render
+
+
+def test_report_task_status_error_fallback_does_not_interpolate_server_text():
+    update = function_body("updateTaskProgressStatus")
+
+    assert "errorMessage" in update
+    assert "errorText.textContent = errorMessage" in update
+    assert "${errorMessage}" not in update

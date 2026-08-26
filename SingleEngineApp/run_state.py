@@ -7,6 +7,9 @@ import json
 import os
 import re
 import tempfile
+import time
+import uuid
+from contextlib import contextmanager
 from dataclasses import asdict, dataclass, replace
 from datetime import datetime
 from pathlib import Path
@@ -35,6 +38,9 @@ MANIFEST_KEYS = frozenset(
         "updated_at",
     }
 )
+_LOCK_RETRY_SECONDS = 0.01
+_LOCK_TIMEOUT_SECONDS = 5.0
+_LOCK_STALE_SECONDS = 30.0
 
 
 class RunStateError(RuntimeError):
@@ -214,6 +220,10 @@ class RunManifestStore:
         return manifest
 
     def write(self, manifest: RunManifest) -> Path:
+        with self._manifest_lock(manifest.run_id, manifest.engine):
+            return self._write_unlocked(manifest)
+
+    def _write_unlocked(self, manifest: RunManifest) -> Path:
         path = self.manifest_path(manifest.run_id, manifest.engine)
         path.parent.mkdir(parents=True, exist_ok=True)
         payload = json.dumps(
@@ -246,11 +256,16 @@ class RunManifestStore:
         *,
         total_paragraphs: int = 0,
     ) -> RunManifest:
-        manifest = RunManifest.running(
-            run_id, engine, query, total_paragraphs=total_paragraphs
-        )
-        self.write(manifest)
-        return manifest
+        with self._manifest_lock(run_id, engine):
+            if self.load(run_id, engine) is not None:
+                raise RunStateError(
+                    "RUN_MANIFEST_INVALID", "运行清单已存在，不能重复创建"
+                )
+            manifest = RunManifest.running(
+                run_id, engine, query, total_paragraphs=total_paragraphs
+            )
+            self._write_unlocked(manifest)
+            return manifest
 
     def mark_completed(
         self,
@@ -263,21 +278,22 @@ class RunManifestStore:
         completed_paragraphs: int = 0,
         total_paragraphs: int = 0,
     ) -> RunManifest:
-        current = self.load(run_id, engine)
-        if current is None or current.status != "running" or current.query != query:
-            raise RunStateError("RUN_MANIFEST_INVALID", "运行清单不能转换为完成状态")
-        report = self._project_file(report_path, "RUN_REPORT_MISSING")
-        state = self._project_file(state_path, "RUN_STATE_INVALID")
-        digest = hashlib.sha256(report.read_bytes()).hexdigest()
-        manifest = current.completed(
-            report_path=report.relative_to(self.project_root).as_posix(),
-            state_path=state.relative_to(self.project_root).as_posix(),
-            content_digest=digest,
-            completed_paragraphs=completed_paragraphs,
-            total_paragraphs=total_paragraphs,
-        )
-        self.write(manifest)
-        return manifest
+        with self._manifest_lock(run_id, engine):
+            current = self.load(run_id, engine)
+            if current is None or current.status != "running" or current.query != query:
+                raise RunStateError("RUN_MANIFEST_INVALID", "运行清单不能转换为完成状态")
+            report = self._project_file(report_path, "RUN_REPORT_MISSING")
+            state = self._project_file(state_path, "RUN_STATE_INVALID")
+            digest = hashlib.sha256(report.read_bytes()).hexdigest()
+            manifest = current.completed(
+                report_path=report.relative_to(self.project_root).as_posix(),
+                state_path=state.relative_to(self.project_root).as_posix(),
+                content_digest=digest,
+                completed_paragraphs=completed_paragraphs,
+                total_paragraphs=total_paragraphs,
+            )
+            self._write_unlocked(manifest)
+            return manifest
 
     def mark_failed(
         self,
@@ -288,20 +304,95 @@ class RunManifestStore:
         error_code: str,
         error_message: str,
     ) -> RunManifest:
-        current = self.load(run_id, engine)
-        if current is None:
-            current = RunManifest.running(run_id, engine, query)
-        if current.query != query:
-            raise RunStateError("RUN_MANIFEST_INVALID", "运行清单查询不一致")
-        manifest = replace(
-            current,
-            status="failed",
-            error_code=str(error_code or "RUN_FAILED"),
-            error_message=str(error_message or "运行失败"),
-            updated_at=_now(),
-        )
-        self.write(manifest)
-        return manifest
+        with self._manifest_lock(run_id, engine):
+            current = self.load(run_id, engine)
+            if current is None:
+                current = RunManifest.running(run_id, engine, query)
+            if current.query != query:
+                raise RunStateError("RUN_MANIFEST_INVALID", "运行清单查询不一致")
+            if current.status != "running":
+                raise RunStateError("RUN_MANIFEST_INVALID", "终态运行清单不能再次转换")
+            manifest = replace(
+                current,
+                status="failed",
+                error_code=str(error_code or "RUN_FAILED"),
+                error_message=str(error_message or "运行失败"),
+                updated_at=_now(),
+            )
+            self._write_unlocked(manifest)
+            return manifest
+
+    @contextmanager
+    def _manifest_lock(self, run_id: str, engine: str):
+        lock_path = self.manifest_path(run_id, engine).with_suffix(".json.lock")
+        lock_path.parent.mkdir(parents=True, exist_ok=True)
+        token = f"{os.getpid()}:{uuid.uuid4().hex}"
+        payload = json.dumps(
+            {"pid": os.getpid(), "token": token, "created_ns": time.time_ns()},
+            sort_keys=True,
+        ).encode("ascii")
+        deadline = time.monotonic() + _LOCK_TIMEOUT_SECONDS
+        flags = os.O_CREAT | os.O_EXCL | os.O_WRONLY
+        if hasattr(os, "O_BINARY"):
+            flags |= os.O_BINARY
+        while True:
+            try:
+                descriptor = os.open(str(lock_path), flags, 0o600)
+            except FileExistsError:
+                self._remove_stale_lock(lock_path)
+                if time.monotonic() >= deadline:
+                    raise RunStateError(
+                        "RUN_MANIFEST_INVALID", "运行清单正在被其他进程更新"
+                    )
+                time.sleep(_LOCK_RETRY_SECONDS)
+                continue
+            try:
+                os.write(descriptor, payload)
+                os.fsync(descriptor)
+            except Exception:
+                os.close(descriptor)
+                try:
+                    lock_path.unlink()
+                except FileNotFoundError:
+                    pass
+                raise
+            else:
+                os.close(descriptor)
+                break
+        try:
+            yield
+        finally:
+            self._release_manifest_lock(lock_path, token)
+
+    def _remove_stale_lock(self, lock_path: Path) -> None:
+        try:
+            stat = lock_path.stat()
+        except FileNotFoundError:
+            return
+        age = max(0.0, time.time() - stat.st_mtime)
+        if age < _LOCK_STALE_SECONDS:
+            return
+        try:
+            owner = json.loads(lock_path.read_text(encoding="ascii"))
+            pid = int(owner.get("pid", 0))
+        except (OSError, ValueError, TypeError, json.JSONDecodeError):
+            pid = 0
+        if pid and _process_is_alive(pid):
+            return
+        try:
+            current = lock_path.stat()
+            if current.st_mtime_ns == stat.st_mtime_ns and current.st_size == stat.st_size:
+                lock_path.unlink()
+        except FileNotFoundError:
+            pass
+
+    def _release_manifest_lock(self, lock_path: Path, token: str) -> None:
+        try:
+            owner = json.loads(lock_path.read_text(encoding="ascii"))
+            if owner.get("token") == token:
+                lock_path.unlink()
+        except (FileNotFoundError, OSError, json.JSONDecodeError, AttributeError):
+            pass
 
     def restore_completed(
         self,
@@ -372,6 +463,20 @@ def _is_within(candidate: Path, parent: Path) -> bool:
         candidate.relative_to(parent)
     except ValueError:
         return False
+    return True
+
+
+def _process_is_alive(pid: int) -> bool:
+    if pid <= 0:
+        return False
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    except OSError:
+        return True
     return True
 
 

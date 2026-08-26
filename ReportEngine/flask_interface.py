@@ -38,6 +38,7 @@ report_coordinator = ReportRunCoordinator(
 )
 
 _MAX_LOG_LINES = 200
+_MAX_LOG_BYTES = 256 * 1024
 _LOG_LINE_PATTERN = re.compile(
     r"^(?P<timestamp>\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}:\d{2}"
     r"(?:[.,]\d{1,6})?(?:[+-]\d{2}:\d{2})?)\s*\|\s*"
@@ -92,7 +93,7 @@ def _safe_log_entry(line: str, sequence: int) -> Dict[str, Any]:
     }
 
 
-def _report_log_payload(raw_log: bytes) -> Dict[str, Any]:
+def _report_log_payload(raw_log: bytes, log_cursor: str = "") -> Dict[str, Any]:
     numbered_lines = [
         (sequence, line)
         for sequence, line in enumerate(
@@ -102,12 +103,35 @@ def _report_log_payload(raw_log: bytes) -> Dict[str, Any]:
     ]
     return {
         "success": True,
-        "log_cursor": hashlib.sha256(raw_log).hexdigest(),
+        "log_cursor": log_cursor or hashlib.sha256(raw_log).hexdigest(),
         "log_lines": [
             _safe_log_entry(line, sequence)
             for sequence, line in numbered_lines[-_MAX_LOG_LINES:]
         ],
     }
+
+
+def _read_report_log_tail(log_file: str | os.PathLike[str]) -> tuple[bytes, str]:
+    path = Path(log_file)
+    try:
+        with path.open("rb") as stream:
+            stat = os.fstat(stream.fileno())
+            offset = max(0, stat.st_size - _MAX_LOG_BYTES)
+            stream.seek(offset)
+            raw_log = stream.read(_MAX_LOG_BYTES)
+    except FileNotFoundError:
+        raw_log = b""
+        identity = b"missing"
+    else:
+        if offset:
+            newline = raw_log.find(b"\n")
+            raw_log = raw_log[newline + 1:] if newline >= 0 else b""
+        identity = (
+            f"{stat.st_dev}:{stat.st_ino}:{stat.st_size}:{stat.st_mtime_ns}"
+        ).encode("ascii", errors="replace")
+    bounded_digest = hashlib.sha256(raw_log).digest()
+    cursor = hashlib.sha256(identity + b"\0" + bounded_digest).hexdigest()
+    return raw_log, cursor
 
 
 def initialize_report_engine():
@@ -1072,12 +1096,8 @@ def clear_report_log():
 def get_report_log():
     """获取report.log内容"""
     try:
-        log_file = settings.LOG_FILE
-        
-        if not os.path.exists(log_file):
-            return jsonify(_report_log_payload(b""))
-        
-        return jsonify(_report_log_payload(Path(log_file).read_bytes()))
+        raw_log, cursor = _read_report_log_tail(settings.LOG_FILE)
+        return jsonify(_report_log_payload(raw_log, cursor))
         
     except Exception:
         logger.exception("Failed to read report log")

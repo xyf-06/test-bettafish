@@ -410,6 +410,58 @@ def test_report_log_is_strict_allowlist_and_cursor_tracks_capped_window(
     assert second["log_lines"][-1]["sequence"] == 206
 
 
+def test_report_log_reads_only_bounded_tail_and_discards_partial_hostile_line(
+    report_api, monkeypatch
+):
+    client, _, root = report_api
+    log_path = root / "report.log"
+    monkeypatch.setattr(flask_interface.settings, "LOG_FILE", str(log_path))
+    secret = "PRIVATE_MULTIMEGABYTE_SECRET"
+    log_path.write_bytes(
+        (secret.encode("ascii") + b"x" * (3 * 1024 * 1024))
+        + b"\n2026-08-26 12:00:00.000 | INFO | report - safe event\n"
+    )
+    original_open = Path.open
+    read_sizes = []
+
+    class ReadSpy:
+        def __init__(self, handle):
+            self.handle = handle
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return self.handle.__exit__(*args)
+
+        def __getattr__(self, name):
+            return getattr(self.handle, name)
+
+        def read(self, size=-1):
+            read_sizes.append(size)
+            return self.handle.read(size)
+
+    def spy_open(path, *args, **kwargs):
+        return ReadSpy(original_open(path, *args, **kwargs))
+
+    monkeypatch.setattr(Path, "open", spy_open)
+
+    first = client.get("/api/report/log").get_json()
+    first_cursor = first["log_cursor"]
+    log_path.write_bytes(
+        b"2026-08-26 12:00:01.000 | ERROR | report - code=RUNTIME_FAILURE\n"
+    )
+    second = client.get("/api/report/log").get_json()
+
+    assert first["success"] is True
+    assert len(first["log_lines"]) <= 200
+    assert secret not in repr(first)
+    assert read_sizes
+    assert all(0 <= size <= flask_interface._MAX_LOG_BYTES for size in read_sizes)
+    assert second["log_cursor"] != first_cursor
+    assert second["log_lines"][-1]["event_code"] == "RUNTIME_FAILURE"
+
+
 def test_download_requires_manifest_bound_state_file(report_api):
     client, store, _ = report_api
     task = running_task(store)

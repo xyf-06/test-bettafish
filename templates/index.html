@@ -3028,89 +3028,84 @@
 
         // 渲染任务状态（使用新的进度条样式）
         function renderTaskStatus(task) {
-            // 状态文本的中文映射
-            const statusText = {
-                'running': '正在生成',
-                'completed': '已完成',
-                'error': '生成失败',
-                'pending': '等待中'
+            const element = (tag, className, value) => {
+                const node = document.createElement(tag);
+                if (className) node.className = className;
+                if (value !== undefined) node.textContent = String(value || '');
+                return node;
             };
-            
-            // 状态徽章样式
-            const statusBadgeClass = {
-                'running': 'task-status-running',
-                'completed': 'task-status-completed',
-                'error': 'task-status-error',
-                'pending': 'task-status-running'
+            const infoLine = (label, value) => {
+                const line = element('div', 'task-info-line');
+                const item = element('div', 'task-info-item');
+                item.appendChild(element('span', 'task-info-label', label));
+                item.appendChild(element('span', 'task-info-value', value));
+                line.appendChild(item);
+                return line;
             };
-            
-            // 为运行状态添加加载指示器
-            const loadingIndicator = task.status !== 'completed' && task.status !== 'error' 
-                ? '<span class="report-loading-spinner"></span>' 
-                : '';
-            
-            let statusHTML = `
-                <div class="task-progress-container">
-                    <div class="task-progress-header">
-                        <div class="task-progress-title">
-                            ${loadingIndicator}报告生成任务
-                        </div>
-                        <div class="task-progress-bar">
-                            <div class="task-progress-fill" style="width: ${Math.min(Math.max(task.progress || 0, 0), 100)}%"></div>
-                            <div class="task-progress-text">${task.progress || 0}%</div>
-                        </div>
-                    </div>
-                    
-                    <div class="task-info-line">
-                        <div class="task-info-item">
-                            <span class="task-info-label">任务ID:</span>
-                            <span class="task-info-value">${task.task_id}</span>
-                        </div>
-                        <div class="task-info-item">
-                            <span class="task-info-label">查询内容:</span>
-                            <span class="task-info-value">${task.query}</span>
-                        </div>
-                        <div class="task-info-item">
-                            <span class="task-info-label">开始时间:</span>
-                            <span class="task-info-value">${new Date(task.created_at).toLocaleString()}</span>
-                        </div>
-                        <div class="task-info-item">
-                            <span class="task-info-label">更新时间:</span>
-                            <span class="task-info-value">${new Date(task.updated_at).toLocaleString()}</span>
-                        </div>
-                    </div>
-            `;
 
-            if (task.report_file_path) {
-                statusHTML += `
-                    <div class="task-info-line">
-                        <div class="task-info-item">
-                            <span class="task-info-label">保存路径:</span>
-                            <span class="task-info-value">${task.report_file_path}</span>
-                        </div>
-                    </div>
-                `;
+            const container = element('div', 'task-progress-container');
+            const header = element('div', 'task-progress-header');
+            const title = element('div', 'task-progress-title');
+            if (task.status !== 'completed' && task.status !== 'error') {
+                title.appendChild(element('span', 'report-loading-spinner'));
             }
+            title.appendChild(document.createTextNode('报告生成任务'));
 
+            const progressBar = element('div', 'task-progress-bar');
+            const numericProgress = Number(task.progress);
+            const progress = Number.isFinite(numericProgress)
+                ? Math.min(Math.max(numericProgress, 0), 100)
+                : 0;
+            const progressFill = element('div', 'task-progress-fill');
+            progressFill.style.width = String(progress) + '%';
+            progressBar.appendChild(progressFill);
+            progressBar.appendChild(element('div', 'task-progress-text', String(progress) + '%'));
+            header.appendChild(title);
+            header.appendChild(progressBar);
+            container.appendChild(header);
+
+            const primaryInfo = element('div', 'task-info-line');
+            const addPrimaryInfo = (label, value) => {
+                const item = element('div', 'task-info-item');
+                item.appendChild(element('span', 'task-info-label', label));
+                item.appendChild(element('span', 'task-info-value', value));
+                primaryInfo.appendChild(item);
+            };
+            addPrimaryInfo('任务ID:', task.task_id);
+            addPrimaryInfo('查询内容:', task.query);
+            addPrimaryInfo('开始时间:', new Date(task.created_at).toLocaleString());
+            addPrimaryInfo('更新时间:', new Date(task.updated_at).toLocaleString());
+            container.appendChild(primaryInfo);
+
+            if (task.current_section_id) {
+                container.appendChild(infoLine('当前章节:', task.current_section_id));
+            }
+            if (task.report_file_path) {
+                container.appendChild(infoLine('保存路径:', task.report_file_path));
+            }
+            if (task.report_file_name) {
+                container.appendChild(infoLine('报告文件:', task.report_file_name));
+            }
             if (task.error_message) {
-                statusHTML += `
-                    <div class="task-error-message">
-                        <strong>错误信息:</strong> ${task.error_message}
-                    </div>
-                `;
+                const error = element('div', 'task-error-message');
+                error.appendChild(element('strong', '', '错误信息:'));
+                error.appendChild(document.createTextNode(' ' + String(task.error_message)));
+                container.appendChild(error);
             }
 
             if (task.status === 'completed') {
-                statusHTML += `
-                    <div class="task-actions">
-                        <button class="report-button primary" onclick="viewReport('${task.task_id}')">重新加载</button>
-                        ${task.report_file_ready ? `<button class="report-button" onclick="downloadReport('${task.task_id}')">下载HTML</button>` : ''}
-                    </div>
-                `;
+                const actions = element('div', 'task-actions');
+                const reload = element('button', 'report-button primary', '重新加载');
+                reload.addEventListener('click', () => viewReport(String(task.task_id || '')));
+                actions.appendChild(reload);
+                if (task.report_file_ready) {
+                    const download = element('button', 'report-button', '下载HTML');
+                    download.addEventListener('click', () => downloadReport(String(task.task_id || '')));
+                    actions.appendChild(download);
+                }
+                container.appendChild(actions);
             }
-
-            statusHTML += '</div>';
-            return statusHTML;
+            return container;
         }
 
         // 生成报告
@@ -3254,15 +3249,18 @@
             const taskArea = document.getElementById('taskProgressArea');
             
             if (taskArea) {
-                const loadingIndicator = status === 'loading' ? '<span class="report-loading-spinner"></span>' : '';
-                
-                taskArea.innerHTML = `
-                    <div class="task-progress-container">
-                        <div class="task-progress-header">
-                            ${loadingIndicator}任务状态: ${message}
-                        </div>
-                    </div>
-                `;
+                const container = document.createElement('div');
+                container.className = 'task-progress-container';
+                const header = document.createElement('div');
+                header.className = 'task-progress-header';
+                if (status === 'loading') {
+                    const spinner = document.createElement('span');
+                    spinner.className = 'report-loading-spinner';
+                    header.appendChild(spinner);
+                }
+                header.appendChild(document.createTextNode('任务状态: ' + String(message || '')));
+                container.appendChild(header);
+                taskArea.replaceChildren(container);
             }
         }
         
@@ -3276,7 +3274,7 @@
             }
             
             if (task) {
-                taskArea.innerHTML = renderTaskStatus(task);
+                taskArea.replaceChildren(renderTaskStatus(task));
                 if (task.status === 'completed') {
                     lastCompletedReportTask = task;
                 } else if (task.status === 'running') {
@@ -3284,20 +3282,24 @@
                 }
                 updateDownloadButtonState(task);
             } else if (status && errorMessage) {
-                const loadingIndicator = status === 'loading' ? '<span class="report-loading-spinner"></span>' : '';
-                const statusBadgeClass = status === 'error' ? 'task-status-error' : 'task-status-running';
                 const statusText = status === 'error' ? '错误' : '处理中';
-
-                taskArea.innerHTML = `
-                    <div class="task-progress-container">
-                        <div class="task-progress-header">
-                            ${loadingIndicator}任务状态: ${statusText}
-                        </div>
-                        <div style="margin-top: 10px; font-size: 14px;">
-                            ${errorMessage}
-                        </div>
-                    </div>
-                `;
+                const container = document.createElement('div');
+                container.className = 'task-progress-container';
+                const header = document.createElement('div');
+                header.className = 'task-progress-header';
+                if (status === 'loading') {
+                    const spinner = document.createElement('span');
+                    spinner.className = 'report-loading-spinner';
+                    header.appendChild(spinner);
+                }
+                header.appendChild(document.createTextNode('任务状态: ' + statusText));
+                const errorText = document.createElement('div');
+                errorText.style.marginTop = '10px';
+                errorText.style.fontSize = '14px';
+                errorText.textContent = errorMessage;
+                container.appendChild(header);
+                container.appendChild(errorText);
+                taskArea.replaceChildren(container);
             }
         }
 

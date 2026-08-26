@@ -1,5 +1,7 @@
 import hashlib
 import inspect
+import threading
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta
 from pathlib import Path
 
@@ -7,7 +9,7 @@ import pytest
 
 from ReportEngine.run_manifest import ReportRunCoordinator
 import ReportEngine.agent as report_agent_module
-from SingleEngineApp.run_state import RunManifestStore
+from SingleEngineApp.run_state import RunManifestStore, RunStateError
 
 
 RUN_ID = "20260825_171411_44d80f8f2f87"
@@ -227,3 +229,98 @@ def test_report_engine_manifest_can_be_created_and_loaded(tmp_path):
 
     assert created.engine == "report"
     assert loaded == created
+
+
+def test_concurrent_create_running_allows_exactly_one_creator(tmp_path):
+    barrier = threading.Barrier(2)
+
+    def create():
+        store = RunManifestStore(tmp_path)
+        barrier.wait()
+        try:
+            return store.create_running(RUN_ID, "report", QUERY).status
+        except RunStateError as exc:
+            return exc.code
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        outcomes = list(pool.map(lambda _index: create(), range(2)))
+
+    assert outcomes.count("running") == 1
+    assert outcomes.count("RUN_MANIFEST_INVALID") == 1
+    assert RunManifestStore(tmp_path).load(RUN_ID, "report").status == "running"
+    assert list((tmp_path / ".bettafish" / "runs" / RUN_ID).glob("*.lock")) == []
+
+
+def test_late_failure_cannot_downgrade_completed_manifest(tmp_path):
+    store = RunManifestStore(tmp_path)
+    report = tmp_path / "final_reports" / "report.html"
+    state = tmp_path / "final_reports" / "report.json"
+    report.parent.mkdir()
+    report.write_text("complete", encoding="utf-8")
+    state.write_text("{}", encoding="utf-8")
+    store.create_running(RUN_ID, "report", QUERY)
+    store.mark_completed(
+        RUN_ID,
+        "report",
+        query=QUERY,
+        report_path=report,
+        state_path=state,
+    )
+
+    with pytest.raises(RunStateError) as captured:
+        store.mark_failed(
+            RUN_ID,
+            "report",
+            query=QUERY,
+            error_code="LATE_FAILURE",
+            error_message="late",
+        )
+
+    assert captured.value.code == "RUN_MANIFEST_INVALID"
+    assert store.load(RUN_ID, "report").status == "completed"
+
+
+def test_concurrent_terminal_updates_choose_one_monotonic_terminal(tmp_path):
+    store = RunManifestStore(tmp_path)
+    report = tmp_path / "final_reports" / "report.html"
+    state = tmp_path / "final_reports" / "report.json"
+    report.parent.mkdir()
+    report.write_text("complete", encoding="utf-8")
+    state.write_text("{}", encoding="utf-8")
+    store.create_running(RUN_ID, "report", QUERY)
+    barrier = threading.Barrier(2)
+
+    def complete():
+        barrier.wait()
+        try:
+            return RunManifestStore(tmp_path).mark_completed(
+                RUN_ID,
+                "report",
+                query=QUERY,
+                report_path=report,
+                state_path=state,
+            ).status
+        except RunStateError as exc:
+            return exc.code
+
+    def fail():
+        barrier.wait()
+        try:
+            return RunManifestStore(tmp_path).mark_failed(
+                RUN_ID,
+                "report",
+                query=QUERY,
+                error_code="REPORT_FAILED",
+                error_message="failed",
+            ).status
+        except RunStateError as exc:
+            return exc.code
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        outcomes = [pool.submit(complete), pool.submit(fail)]
+        outcomes = [future.result() for future in outcomes]
+
+    assert len(set(outcomes) & {"completed", "failed"}) == 1
+    assert outcomes.count("RUN_MANIFEST_INVALID") == 1
+    assert store.load(RUN_ID, "report").status in {"completed", "failed"}
+    assert list((tmp_path / ".bettafish" / "runs" / RUN_ID).glob("*.lock")) == []
