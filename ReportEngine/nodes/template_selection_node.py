@@ -122,7 +122,7 @@ class TemplateSelectionNode(BaseNode):
             logger.error("LLM返回空响应")
             return None
         
-        logger.info(f"LLM原始响应: {response}")
+        logger.info("LLM response received length={}", len(response))
         
         # 尝试解析JSON响应
         try:

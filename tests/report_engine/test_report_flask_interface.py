@@ -307,6 +307,35 @@ def test_generate_unexpected_boundary_error_is_sanitized(report_api, monkeypatch
     assert "raw source secret" not in repr(payload)
 
 
+def test_report_log_returns_sanitized_structured_capped_lines(report_api):
+    client, _, _ = report_api
+    log_path = Path(flask_interface.settings.LOG_FILE)
+    log_path.parent.mkdir(parents=True, exist_ok=True)
+    secret = "RAW_MODEL_SOURCE_SECRET"
+    log_path.write_text(
+        "2026-08-26 12:00:00.000 | INFO | report - LLM raw model output: "
+        + secret
+        + "\n"
+        + "\n".join(
+            f"2026-08-26 12:00:{index:02d}.000 | INFO | report - safe event {index}"
+            for index in range(250)
+        ),
+        encoding="utf-8",
+    )
+
+    response = client.get("/api/report/log")
+
+    assert response.status_code == 200
+    payload = response.get_json()
+    assert payload["success"] is True
+    assert len(payload["log_lines"]) <= 200
+    assert secret not in repr(payload)
+    assert all(
+        set(entry) >= {"timestamp", "level", "message"}
+        for entry in payload["log_lines"]
+    )
+
+
 def test_download_requires_manifest_bound_state_file(report_api):
     client, store, _ = report_api
     task = running_task(store)
@@ -399,6 +428,43 @@ def test_cancellation_after_agent_publication_cleans_only_owned_artifacts(
     assert prior_state.read_text(encoding="utf-8") == "prior"
     assert not (output / f"{RUN_ID}.html").exists()
     assert not (output / f"{RUN_ID}.json").exists()
+
+
+def test_generate_rejects_while_cancelled_worker_is_still_alive(report_api, monkeypatch):
+    client, store, root = report_api
+    task = running_task(store)
+    published = threading.Event()
+    release = threading.Event()
+    monkeypatch.setattr(flask_interface, "report_agent", BarrierAgent(root, published, release))
+    monkeypatch.setattr(
+        flask_interface.report_coordinator,
+        "inspect_dependencies",
+        lambda _run_id, _query: SimpleNamespace(
+            ready=True, error_code=None, error_message="", pending_engines=()
+        ),
+    )
+    monkeypatch.setattr(flask_interface.report_coordinator, "load_inputs", lambda _run_id, _query: bundle())
+
+    worker = threading.Thread(
+        target=flask_interface.run_report_generation,
+        args=(task, QUERY, bundle()),
+    )
+    worker.start()
+    assert published.wait(5), "agent did not publish test artifacts"
+
+    cancelled = client.post(f"/api/report/cancel/{RUN_ID}")
+    assert cancelled.status_code == 200
+
+    overlap = client.post(
+        "/api/report/generate", json={"run_id": "overlap-run", "query": QUERY}
+    )
+    assert overlap.status_code == 409
+    assert overlap.get_json()["error_code"] == "REPORT_ENGINE_BUSY"
+    assert flask_interface.current_task is task
+
+    release.set()
+    worker.join(5)
+    assert not worker.is_alive()
 
 
 def test_cancellation_cannot_reverse_completed_manifest(report_api):

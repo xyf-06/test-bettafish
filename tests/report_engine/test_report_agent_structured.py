@@ -56,6 +56,24 @@ def test_required_section_failure_creates_no_html_or_formal_file(
     assert list(tmp_path.glob("final_report_*.html")) == []
 
 
+def test_mark_completed_failure_removes_new_report_and_state_artifacts(
+    agent_factory, complete_script, tmp_path, monkeypatch
+):
+    agent = agent_factory(complete_script, output_dir=tmp_path)
+
+    def fail_mark_completed(self, _report_path):
+        raise RuntimeError("mark completed failed")
+
+    monkeypatch.setattr(ReportState, "mark_completed", fail_mark_completed)
+
+    with pytest.raises(ReportEngineError) as raised:
+        generate(agent, task_id="mark-completed-failure")
+
+    assert raised.value.code == "RUNTIME_FAILURE"
+    assert list(tmp_path.glob("final_report_*.html")) == []
+    assert list(tmp_path.glob("report_state_*.json")) == []
+
+
 def test_save_false_returns_validated_html_without_file_completion(
     agent_factory, complete_script, tmp_path
 ):

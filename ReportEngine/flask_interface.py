@@ -6,6 +6,7 @@ Report Engine Flask接口
 import os
 import hashlib
 import inspect
+import re
 import threading
 from datetime import datetime
 from pathlib import Path
@@ -26,6 +27,7 @@ report_bp = Blueprint('report_engine', __name__)
 # 全局变量
 report_agent = None
 current_task = None
+generation_in_progress = False
 task_lock = threading.Lock()
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 manifest_store = RunManifestStore(PROJECT_ROOT)
@@ -34,6 +36,48 @@ report_coordinator = ReportRunCoordinator(
     store=manifest_store,
     readiness_timeout_seconds=settings.REPORT_ENGINE_READINESS_TIMEOUT_SECONDS,
 )
+
+_MAX_LOG_LINES = 200
+_MAX_LOG_MESSAGE_LENGTH = 512
+_LOG_LINE_PATTERN = re.compile(
+    r"^(?P<timestamp>[^|]{1,64})\s*\|\s*(?P<level>[A-Z]+)\s*\|.*?-\s*(?P<message>.*)$"
+)
+_SENSITIVE_LOG_MARKERS = (
+    "raw model",
+    "raw llm",
+    "llm response",
+    "source",
+    "prompt",
+    "forum",
+    "secret",
+    "api_key",
+    "token",
+    "password",
+    "authorization",
+)
+_SENSITIVE_VALUE_PATTERN = re.compile(
+    r"(?i)(api[_-]?key|token|secret|password|authorization)\s*[:=]\s*[^\s,;]+"
+)
+
+
+def _safe_log_entry(line: str) -> Dict[str, str]:
+    match = _LOG_LINE_PATTERN.match(line)
+    if match:
+        timestamp = " ".join(match.group("timestamp").split())[:64]
+        level = match.group("level")[:16]
+        message = match.group("message")
+    else:
+        timestamp = ""
+        level = "INFO"
+        message = line
+    message = " ".join(message.split())
+    lowered = message.casefold()
+    if any(marker in lowered for marker in _SENSITIVE_LOG_MARKERS):
+        message = "[redacted]"
+    else:
+        message = _SENSITIVE_VALUE_PATTERN.sub(r"\1=[redacted]", message)
+        message = message[:_MAX_LOG_MESSAGE_LENGTH]
+    return {"timestamp": timestamp, "level": level, "message": message}
 
 
 def initialize_report_engine():
@@ -468,9 +512,14 @@ def run_report_generation(
     custom_template: str = "",
 ):
     """在后台线程中运行报告生成"""
+    global current_task, generation_in_progress
     owned_paths: tuple[Path, ...] = ()
     preexisting_artifacts: frozenset[Path] = frozenset()
     try:
+        with task_lock:
+            if current_task is None or current_task is task:
+                current_task = task
+            generation_in_progress = True
         preexisting_artifacts = _output_artifact_snapshot()
         with task_lock:
             task.update_status("running", 10)
@@ -563,6 +612,9 @@ def run_report_generation(
                 error_code="RUNTIME_FAILURE",
             )
         _mark_report_manifest_failed(task, query, "RUNTIME_FAILURE")
+    finally:
+        with task_lock:
+            generation_in_progress = False
 
 
 @report_bp.route('/status', methods=['GET'])
@@ -618,7 +670,7 @@ def get_status():
 @report_bp.route('/generate', methods=['POST'])
 def generate_report():
     """开始生成报告"""
-    global current_task
+    global current_task, generation_in_progress
 
     try:
         # 获取请求参数
@@ -652,6 +704,15 @@ def generate_report():
                 'error': 'Report Engine未初始化'
             }), 500
 
+        with task_lock:
+            if generation_in_progress:
+                return jsonify({
+                    'success': False,
+                    'error_code': 'REPORT_ENGINE_BUSY',
+                    'error': '已有报告生成任务在运行中',
+                    'current_task': current_task.to_dict() if current_task else None,
+                }), 409
+
         inspection = report_coordinator.inspect_dependencies(run_id, query)
         if not inspection.ready:
             return jsonify({
@@ -684,7 +745,9 @@ def generate_report():
                     'error': existing.error_message or '最终报告任务已失败',
                     'task': _manifest_task(existing),
                 }), 409
-            if current_task and current_task.status == "running":
+            if generation_in_progress or (
+                current_task and current_task.status == "running"
+            ):
                 return jsonify({
                     'success': False,
                     'error_code': 'REPORT_ENGINE_BUSY',
@@ -694,6 +757,7 @@ def generate_report():
             manifest_store.create_running(run_id, "report", query, total_paragraphs=1)
             task = ReportTask(query, run_id, custom_template)
             current_task = task
+            generation_in_progress = True
 
         clear_report_log()
 
@@ -703,7 +767,12 @@ def generate_report():
             args=(task, query, input_bundle, custom_template),
             daemon=True
         )
-        thread.start()
+        try:
+            thread.start()
+        except Exception:
+            with task_lock:
+                generation_in_progress = False
+            raise
 
         return jsonify({
             'success': True,
@@ -955,8 +1024,10 @@ def clear_report_log():
         with open(log_file, 'w', encoding='utf-8') as f:
             f.write('')
         logger.info(f"已清空日志文件: {log_file}")
-    except Exception as e:
-        logger.exception(f"清空日志文件失败: {str(e)}")
+    except Exception:
+        logger.exception("Failed to clear report log")
+        return False
+    return True
 
 
 @report_bp.route('/log', methods=['GET'])
@@ -974,34 +1045,32 @@ def get_report_log():
         with open(log_file, 'r', encoding='utf-8') as f:
             lines = f.readlines()
         
-        # 清理行尾的换行符
-        log_lines = [line.rstrip('\n\r') for line in lines if line.strip()]
+        log_lines = [
+            _safe_log_entry(line.rstrip("\n\r"))
+            for line in lines[-_MAX_LOG_LINES:]
+            if line.strip()
+        ]
         
         return jsonify({
             'success': True,
             'log_lines': log_lines
         })
         
-    except Exception as e:
-        logger.exception(f"读取日志失败: {str(e)}")
-        return jsonify({
-            'success': False,
-            'error': f'读取日志失败: {str(e)}'
-        }), 500
+    except Exception:
+        logger.exception("Failed to read report log")
+        return _runtime_failure_response("读取日志失败")
 
 
 @report_bp.route('/log/clear', methods=['POST'])
 def clear_log():
     """手动清空日志"""
     try:
-        clear_report_log()
+        if not clear_report_log():
+            return _runtime_failure_response("清空日志失败")
         return jsonify({
             'success': True,
             'message': '日志已清空'
         })
-    except Exception as e:
-        logger.exception(f"清空日志失败: {str(e)}")
-        return jsonify({
-            'success': False,
-            'error': f'清空日志失败: {str(e)}'
-        }), 500
+    except Exception:
+        logger.exception("Failed to clear report log")
+        return _runtime_failure_response("清空日志失败")

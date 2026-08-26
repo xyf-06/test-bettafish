@@ -209,12 +209,22 @@ class ReportAgent:
                     candidate, context, manifest, state=self.state
                 )
             )
-            digest = writer.publish(html_text, paths.report_path)
-            self.state.mark_completed(paths.report_path)
+            preexisting_paths = {
+                path for path in (paths.report_path, paths.state_path) if path.exists()
+            }
             try:
+                digest = writer.publish(html_text, paths.report_path)
+                self.state.mark_completed(paths.report_path)
                 self.state.save_to_file(paths.state_path)
             except Exception:
-                self._remove_owned_publication(paths.report_path)
+                self._remove_owned_publication(
+                    paths.report_path,
+                    owned=paths.report_path not in preexisting_paths,
+                )
+                self._remove_owned_publication(
+                    paths.state_path,
+                    owned=paths.state_path not in preexisting_paths,
+                )
                 self.state.status = "validated"
                 self.state.final_report_path = ""
                 raise
@@ -420,7 +430,9 @@ class ReportAgent:
         )
 
     @staticmethod
-    def _remove_owned_publication(path: Path) -> None:
+    def _remove_owned_publication(path: Path, *, owned: bool = True) -> None:
+        if not owned:
+            return
         try:
             path.unlink()
         except FileNotFoundError:
