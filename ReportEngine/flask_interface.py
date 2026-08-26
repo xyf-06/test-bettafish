@@ -801,7 +801,15 @@ def generate_report():
             thread.start()
         except Exception:
             with task_lock:
+                current_task = task
+                task.update_status(
+                    "error",
+                    task.progress,
+                    "报告生成失败",
+                    error_code="RUNTIME_FAILURE",
+                )
                 generation_in_progress = False
+                _mark_report_manifest_failed(task, query, "RUNTIME_FAILURE")
             raise
 
         return jsonify({

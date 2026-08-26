@@ -307,6 +307,55 @@ def test_generate_unexpected_boundary_error_is_sanitized(report_api, monkeypatch
     assert "raw source secret" not in repr(payload)
 
 
+def test_worker_start_failure_persists_queryable_runtime_failure(
+    report_api, monkeypatch
+):
+    client, store, _ = report_api
+    monkeypatch.setattr(flask_interface, "generation_in_progress", False)
+    monkeypatch.setattr(
+        flask_interface.report_coordinator,
+        "inspect_dependencies",
+        lambda _run_id, _query: SimpleNamespace(
+            ready=True, error_code=None, error_message="", pending_engines=()
+        ),
+    )
+    monkeypatch.setattr(
+        flask_interface.report_coordinator,
+        "load_inputs",
+        lambda _run_id, _query: bundle(),
+    )
+
+    def fail_start(_thread):
+        raise RuntimeError("raw worker launch secret should not escape")
+
+    monkeypatch.setattr(flask_interface.threading.Thread, "start", fail_start)
+
+    response = client.post(
+        "/api/report/generate", json={"run_id": RUN_ID, "query": QUERY}
+    )
+    payload = response.get_json()
+    progress = client.get(f"/api/report/progress/{RUN_ID}")
+    retry = client.post(
+        "/api/report/generate", json={"run_id": RUN_ID, "query": QUERY}
+    )
+
+    assert response.status_code == 500
+    assert payload["error_code"] == "RUNTIME_FAILURE"
+    assert "raw worker launch secret" not in repr(payload)
+    assert progress.status_code == 200
+    assert progress.get_json()["task"]["status"] == "error"
+    assert progress.get_json()["task"]["error_code"] == "RUNTIME_FAILURE"
+    assert flask_interface.current_task.status == "error"
+    assert flask_interface.current_task.error_code == "RUNTIME_FAILURE"
+    manifest = store.load(RUN_ID, "report")
+    assert manifest.status == "failed"
+    assert manifest.error_code == "RUNTIME_FAILURE"
+    assert flask_interface.generation_in_progress is False
+    assert retry.status_code == 409
+    assert retry.get_json()["error_code"] == "RUNTIME_FAILURE"
+    assert retry.get_json()["task"]["status"] == "error"
+
+
 def test_report_log_is_strict_allowlist_and_cursor_tracks_capped_window(
     report_api, monkeypatch
 ):
