@@ -480,19 +480,6 @@ class ReportAgent:
                 logger.exception("Failed to load forum log")
         return content
 
-    # Kept until Task 13 solely so older callers fail explicitly instead of silently
-    # falling back to single-shot HTML generation.
-    def _generate_html_report(self, *_args, **_kwargs):
-        raise ReportEngineError(
-            "INVALID_STATE_TRANSITION", "legacy HTML generation is disabled"
-        )
-
-    def _save_report(self, *_args, **_kwargs):
-        raise ReportEngineError(
-            "INVALID_STATE_TRANSITION", "legacy report saving is disabled"
-        )
-
-
 def create_agent(config_file: Optional[str] = None) -> ReportAgent:
     del config_file
     return ReportAgent(Settings())

@@ -136,23 +136,11 @@ def test_publication_paths_are_unique(agent_factory, complete_script):
     assert first_result["report_filepath"] != second_result["report_filepath"]
 
 
-def test_production_orchestration_does_not_call_legacy_html_path(
-    agent_factory, complete_script, monkeypatch
+def test_production_orchestration_has_no_legacy_html_path(
+    agent_factory, complete_script
 ):
     agent = agent_factory(complete_script)
-    monkeypatch.setattr(
-        agent,
-        "_generate_html_report",
-        lambda *_args, **_kwargs: (_ for _ in ()).throw(
-            AssertionError("legacy HTML path called")
-        ),
-    )
-    monkeypatch.setattr(
-        agent,
-        "_save_report",
-        lambda *_args, **_kwargs: (_ for _ in ()).throw(
-            AssertionError("legacy save path called")
-        ),
-    )
+    assert not hasattr(agent, "_generate_html_report")
+    assert not hasattr(agent, "_save_report")
 
     generate(agent)

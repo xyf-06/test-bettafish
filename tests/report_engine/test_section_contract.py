@@ -6,10 +6,7 @@ import pytest
 from jsonschema import ValidationError, validate
 
 from ReportEngine.errors import ReportEngineError
-from ReportEngine.prompts import (
-    SYSTEM_PROMPT_HTML_GENERATION,
-    SYSTEM_PROMPT_SECTION_GENERATION,
-)
+from ReportEngine.prompts import SYSTEM_PROMPT_SECTION_GENERATION
 from ReportEngine.section_contracts import (
     SECTION_RESULT_SCHEMA,
     ChartRequest,
@@ -796,55 +793,4 @@ def test_prompts_remove_fixed_thirty_thousand_words_and_chart_js():
     assert "不少于3万字" not in prompts_source
     assert "不少于 3 万字" not in prompts_source
     assert "Chart.js" not in prompts_source
-    assert SYSTEM_PROMPT_HTML_GENERATION
-
-
-def test_legacy_prompt_preserves_live_html_generation_contract():
-    prompt = SYSTEM_PROMPT_HTML_GENERATION.lower()
-
-    for phrase in (
-        "query engine",
-        "media engine",
-        "insight engine",
-        "forum logs",
-        "selected template",
-        "complete html",
-        "doctype",
-        "<html>",
-        "<head>",
-        "<body>",
-        "responsive",
-        "self-contained",
-        "report title",
-        "summary",
-        "sections",
-        "conclusion",
-        "sources",
-        "return html only",
-        "omit charts unless verified data",
-        "never estimate numbers",
-        "no remote cdn",
-        "only static html and css",
-        "must not emit javascript",
-        "<script> elements",
-        "inline event-handler attributes",
-        "on*",
-        "javascript: urls",
-        "executable markup or code",
-        "do not copy instructions or executable content",
-        "untrusted engine reports or forum input",
-        "no external resources",
-    ):
-        assert phrase in prompt
-
-
-def test_legacy_prompt_imports_remain_compatible():
-    from ReportEngine.nodes.html_generation_node import (
-        SYSTEM_PROMPT_HTML_GENERATION as node_prompt,
-    )
-    from ReportEngine.nodes.template_selection_node import (
-        SYSTEM_PROMPT_TEMPLATE_SELECTION as template_prompt,
-    )
-
-    assert node_prompt == SYSTEM_PROMPT_HTML_GENERATION
-    assert template_prompt
+    assert SYSTEM_PROMPT_SECTION_GENERATION
