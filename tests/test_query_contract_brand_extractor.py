@@ -1,4 +1,9 @@
-from InsightEngine.utils.query_contract import QueryContract
+import pytest
+
+from InsightEngine.utils.query_contract import (
+    QueryContract,
+    QueryContractAmbiguousError,
+)
 from InsightEngine.utils.query_planner import build_anchored_query_plan
 
 
@@ -54,3 +59,41 @@ def test_query_planner_uses_topic_aliases_and_facets_without_full_prompt():
         ("瑞幸咖啡" in query or "瑞幸" in query or "luckin" in query.lower())
         for query in planned
     )
+
+
+@pytest.mark.parametrize(
+    ("query", "expected_topic", "expected_facet"),
+    [
+        ("分析iPhone17大众反馈情况", "iPhone17", "反馈"),
+        ("分析iPhone17的大众反馈情况", "iPhone17", "反馈"),
+        ("分析iPhone17用户评价", "iPhone17", "评价"),
+        ("分析iPhone17的消费者口碑", "iPhone17", "口碑"),
+        ("分析大众汽车用户反馈", "大众汽车", "反馈"),
+    ],
+)
+def test_feedback_audience_suffix_is_removed_as_one_intent(
+    query, expected_topic, expected_facet
+):
+    contract = QueryContract.from_query(query)
+
+    assert contract.topic == expected_topic
+    assert expected_facet in contract.facets
+
+
+def test_feedback_audience_without_a_subject_fails_closed():
+    with pytest.raises(QueryContractAmbiguousError):
+        QueryContract.from_query("分析大众反馈情况")
+
+
+def test_iphone_numeric_model_aliases_are_exact_and_narrow():
+    contract = QueryContract.from_query("分析iPhone17的大众反馈情况")
+
+    assert contract.topic == "iPhone17"
+    assert contract.topic_aliases == (
+        "iPhone 17",
+        "iPhone-17",
+        "苹果iPhone17",
+        "苹果 iPhone 17",
+    )
+    forbidden = {"iPhone", "苹果手机", "iPhone16", "iPhone18", "iPhone17 Pro"}
+    assert forbidden.isdisjoint(contract.topic_aliases)

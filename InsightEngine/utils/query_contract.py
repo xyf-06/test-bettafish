@@ -371,6 +371,8 @@ _FACET_TERMS = (
     "上新",
     "价格",
     "评价",
+    "口碑",
+    "体验",
     "口味",
     "反馈",
     "反映",
@@ -394,12 +396,7 @@ _TOPIC_SUFFIX_PATTERNS = (
     r"新品反馈和价格评价情况$",
     r"新品反馈情况$",
     r"新品反馈$",
-    r"评价情况$",
-    r"评价$",
-    r"反馈情况$",
-    r"反映情况$",
-    r"大众反馈情况$",
-    r"大众反映情况$",
+    r"(?:的)?(?:大众|用户|消费者|公众|网民)?(?:反馈|反映|评价|口碑|体验)(?:情况)?$",
     r"舆情情况$",
     r"影响情况$",
     r"情况$",
@@ -407,6 +404,11 @@ _TOPIC_SUFFIX_PATTERNS = (
     r"影响$",
     r"舆情$",
     r"分析$",
+)
+
+_IPHONE_NUMERIC_MODEL_RE = re.compile(
+    r"^iphone[\s-]*(?P<model>[1-9]\d?)$",
+    re.IGNORECASE,
 )
 
 
@@ -548,8 +550,25 @@ def _extract_core_topic(text: str) -> str:
     raise QueryContractAmbiguousError()
 
 
+def _extract_iphone_model_aliases(topic: str) -> Tuple[str, ...]:
+    match = _IPHONE_NUMERIC_MODEL_RE.fullmatch(_compact_spaces(topic))
+    if not match:
+        return ()
+    model = match.group("model")
+    return (
+        f"iPhone {model}",
+        f"iPhone-{model}",
+        f"苹果iPhone{model}",
+        f"苹果 iPhone {model}",
+    )
+
+
 def _extract_topic_aliases(topic: str) -> Tuple[str, ...]:
-    """Keep deterministic aliases for explicit multi-entity topics."""
+    """Keep deterministic aliases for explicit models and multi-entity topics."""
+    model_aliases = _extract_iphone_model_aliases(topic)
+    if model_aliases:
+        return model_aliases
+
     direct_parts = re.split(r"[、,，]|\s+[和与及]\s+", topic)
     if len(direct_parts) > 1:
         return _dedupe(
