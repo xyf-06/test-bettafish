@@ -38,46 +38,76 @@ report_coordinator = ReportRunCoordinator(
 )
 
 _MAX_LOG_LINES = 200
-_MAX_LOG_MESSAGE_LENGTH = 512
 _LOG_LINE_PATTERN = re.compile(
-    r"^(?P<timestamp>[^|]{1,64})\s*\|\s*(?P<level>[A-Z]+)\s*\|.*?-\s*(?P<message>.*)$"
+    r"^(?P<timestamp>\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}:\d{2}"
+    r"(?:[.,]\d{1,6})?(?:[+-]\d{2}:\d{2})?)\s*\|\s*"
+    r"(?P<level>[A-Z]+)\s*\|.*?-\s*(?P<message>.*)$"
 )
-_SENSITIVE_LOG_MARKERS = (
-    "raw model",
-    "raw llm",
-    "llm response",
-    "source",
-    "prompt",
-    "forum",
-    "secret",
-    "api_key",
-    "token",
-    "password",
-    "authorization",
+_LOG_LEVELS = frozenset(("DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"))
+_LOG_ERROR_LEVELS = frozenset(("ERROR", "CRITICAL"))
+_EXPLICIT_ERROR_CODE_PATTERN = re.compile(
+    r"\b(?:code|error_code)=(?P<code>[A-Z][A-Z0-9_]{2,63})\b"
 )
-_SENSITIVE_VALUE_PATTERN = re.compile(
-    r"(?i)(api[_-]?key|token|secret|password|authorization)\s*[:=]\s*[^\s,;]+"
-)
+_REPORT_LOG_MESSAGES = {
+    "REPORT_LOG_EVENT": "报告日志事件",
+    "REPORT_LOG_ERROR": "报告处理发生错误",
+    "RUNTIME_FAILURE": "报告服务运行失败",
+    "LLM_OUTPUT_TRUNCATED": "模型输出长度受限",
+    "LLM_STREAM_INCOMPLETE": "模型响应传输未完成",
+    "SECTION_SCHEMA_INVALID": "报告章节格式无效",
+    "SECTION_SOURCE_UNSUPPORTED": "报告章节引用无效",
+    "REQUIRED_SECTION_FAILED": "必要报告章节生成失败",
+    "CHART_DATA_UNVERIFIED": "图表数据未通过验证",
+    "HTML_ASSEMBLY_INVALID": "报告页面验证失败",
+    "ASSET_RENDER_FAILED": "报告资源渲染失败",
+    "REPORT_NOT_READY": "报告结果尚未准备完成",
+    "REPORT_CANCELLED": "报告任务已取消",
+    "REPORT_ENGINE_BUSY": "报告服务正在处理其他任务",
+}
 
 
-def _safe_log_entry(line: str) -> Dict[str, str]:
+def _safe_log_entry(line: str, sequence: int) -> Dict[str, Any]:
     match = _LOG_LINE_PATTERN.match(line)
     if match:
-        timestamp = " ".join(match.group("timestamp").split())[:64]
-        level = match.group("level")[:16]
-        message = match.group("message")
+        timestamp = match.group("timestamp")
+        candidate_level = match.group("level")
+        level = candidate_level if candidate_level in _LOG_LEVELS else "INFO"
+        code_match = _EXPLICIT_ERROR_CODE_PATTERN.search(match.group("message"))
     else:
         timestamp = ""
         level = "INFO"
-        message = line
-    message = " ".join(message.split())
-    lowered = message.casefold()
-    if any(marker in lowered for marker in _SENSITIVE_LOG_MARKERS):
-        message = "[redacted]"
+        code_match = None
+    if code_match and code_match.group("code") in _REPORT_LOG_MESSAGES:
+        event_code = code_match.group("code")
+    elif level in _LOG_ERROR_LEVELS:
+        event_code = "REPORT_LOG_ERROR"
     else:
-        message = _SENSITIVE_VALUE_PATTERN.sub(r"\1=[redacted]", message)
-        message = message[:_MAX_LOG_MESSAGE_LENGTH]
-    return {"timestamp": timestamp, "level": level, "message": message}
+        event_code = "REPORT_LOG_EVENT"
+    return {
+        "sequence": sequence,
+        "timestamp": timestamp,
+        "level": level,
+        "event_code": event_code,
+        "message": _REPORT_LOG_MESSAGES[event_code],
+    }
+
+
+def _report_log_payload(raw_log: bytes) -> Dict[str, Any]:
+    numbered_lines = [
+        (sequence, line)
+        for sequence, line in enumerate(
+            raw_log.decode("utf-8", errors="replace").splitlines(), start=1
+        )
+        if line.strip()
+    ]
+    return {
+        "success": True,
+        "log_cursor": hashlib.sha256(raw_log).hexdigest(),
+        "log_lines": [
+            _safe_log_entry(line, sequence)
+            for sequence, line in numbered_lines[-_MAX_LOG_LINES:]
+        ],
+    }
 
 
 def initialize_report_engine():
@@ -1037,24 +1067,9 @@ def get_report_log():
         log_file = settings.LOG_FILE
         
         if not os.path.exists(log_file):
-            return jsonify({
-                'success': True,
-                'log_lines': []
-            })
+            return jsonify(_report_log_payload(b""))
         
-        with open(log_file, 'r', encoding='utf-8') as f:
-            lines = f.readlines()
-        
-        log_lines = [
-            _safe_log_entry(line.rstrip("\n\r"))
-            for line in lines[-_MAX_LOG_LINES:]
-            if line.strip()
-        ]
-        
-        return jsonify({
-            'success': True,
-            'log_lines': log_lines
-        })
+        return jsonify(_report_log_payload(Path(log_file).read_bytes()))
         
     except Exception:
         logger.exception("Failed to read report log")

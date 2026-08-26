@@ -2443,7 +2443,7 @@
         let forumLogLineCount = 0;
         
         // Report Engine 相关函数
-        let reportLogLineCount = 0;
+        let reportLogCursor = null;
         let reportLockCheckInterval = null;
         let lastCompletedReportTask = null;
 
@@ -2626,24 +2626,50 @@
             });
         }
 
+        function formatReportLogEntry(entry) {
+            if (typeof entry === 'string') {
+                return '[INFO] 报告日志事件';
+            }
+            if (!entry || typeof entry !== 'object' || Array.isArray(entry)) {
+                return '[INFO] 报告日志事件';
+            }
+            const timestamp = typeof entry.timestamp === 'string' ? entry.timestamp : '';
+            const allowedLevels = ['DEBUG', 'INFO', 'WARNING', 'ERROR', 'CRITICAL'];
+            const level = allowedLevels.includes(entry.level) ? entry.level : 'INFO';
+            const message = typeof entry.message === 'string' ? entry.message : '报告日志事件';
+            return [timestamp, `[${level}]`, message].filter(Boolean).join(' ');
+        }
+
+        function renderReportLogSnapshot(data) {
+            const consoleOutput = document.getElementById('consoleOutput');
+            consoleOutput.replaceChildren();
+
+            const header = document.createElement('div');
+            header.className = 'console-line';
+            header.textContent = '[系统] Report Engine 日志监控已启动';
+            consoleOutput.appendChild(header);
+
+            const entries = Array.isArray(data.log_lines) ? data.log_lines : [];
+            entries.forEach(entry => {
+                const div = document.createElement('div');
+                div.className = 'console-line';
+                div.textContent = formatReportLogEntry(entry);
+                consoleOutput.appendChild(div);
+            });
+            reportLogCursor = data.log_cursor;
+            consoleOutput.scrollTop = consoleOutput.scrollHeight;
+        }
+
         function refreshReportLog() {
             fetch('/api/report/log')
             .then(response => response.json())
             .then(data => {
-                if (data.success && data.log_lines.length > reportLogLineCount) {
-                    const consoleOutput = document.getElementById('consoleOutput');
-                    
-                    // 只添加新的行
-                    const newLines = data.log_lines.slice(reportLogLineCount);
-                    newLines.forEach(line => {
-                        const div = document.createElement('div');
-                        div.className = 'console-line';
-                        div.textContent = line;
-                        consoleOutput.appendChild(div);
-                    });
-                    
-                    reportLogLineCount = data.log_lines.length;
-                    consoleOutput.scrollTop = consoleOutput.scrollHeight;
+                if (
+                    data.success
+                    && typeof data.log_cursor === 'string'
+                    && data.log_cursor !== reportLogCursor
+                ) {
+                    renderReportLogSnapshot(data);
                 }
             })
             .catch(error => {
@@ -2656,26 +2682,9 @@
             fetch('/api/report/log')
             .then(response => response.json())
             .then(data => {
-                if (data.success) {
-                    const consoleOutput = document.getElementById('consoleOutput');
-                    consoleOutput.innerHTML = '<div class="console-line">[系统] Report Engine 日志监控已启动</div>';
-                    
-                    if (data.log_lines && data.log_lines.length > 0) {
-                        data.log_lines.forEach(line => {
-                            const div = document.createElement('div');
-                            div.className = 'console-line';
-                            div.textContent = line;
-                            consoleOutput.appendChild(div);
-                        });
-                        
-                        // 重置计数器以确保后续消息能正确显示
-                        reportLogLineCount = data.log_lines.length;
-                    } else {
-                        // 如果没有日志，重置计数器
-                        reportLogLineCount = 0;
-                    }
-                    
-                    consoleOutput.scrollTop = consoleOutput.scrollHeight;
+                if (data.success && typeof data.log_cursor === 'string') {
+                    reportLogCursor = null;
+                    renderReportLogSnapshot(data);
                 }
             })
             .catch(error => {
@@ -3124,8 +3133,8 @@
 
             const query = currentRunQuery;
             
-            // 重置日志计数器，因为后台会清空日志文件
-            reportLogLineCount = 0;
+            // 后台会清空日志文件，下一次轮询必须替换当前快照。
+            reportLogCursor = null;
             
             // 清空控制台显示
             const consoleOutput = document.getElementById('consoleOutput');

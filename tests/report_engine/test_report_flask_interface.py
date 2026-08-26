@@ -307,33 +307,58 @@ def test_generate_unexpected_boundary_error_is_sanitized(report_api, monkeypatch
     assert "raw source secret" not in repr(payload)
 
 
-def test_report_log_returns_sanitized_structured_capped_lines(report_api):
-    client, _, _ = report_api
-    log_path = Path(flask_interface.settings.LOG_FILE)
-    log_path.parent.mkdir(parents=True, exist_ok=True)
-    secret = "RAW_MODEL_SOURCE_SECRET"
-    log_path.write_text(
-        "2026-08-26 12:00:00.000 | INFO | report - LLM raw model output: "
-        + secret
-        + "\n"
-        + "\n".join(
-            f"2026-08-26 12:00:{index:02d}.000 | INFO | report - safe event {index}"
-            for index in range(250)
-        ),
-        encoding="utf-8",
+def test_report_log_is_strict_allowlist_and_cursor_tracks_capped_window(
+    report_api, monkeypatch
+):
+    client, _, root = report_api
+    log_path = root / "report.log"
+    monkeypatch.setattr(flask_interface.settings, "LOG_FILE", str(log_path))
+    model_secret = "RAW_MODEL_PAYLOAD_56c9"
+    http_secret = "HTTP_BODY_PRIVATE_92ad"
+    lines = [
+        f"2026-08-26 12:00:{index % 60:02d}.000 | INFO | report - event {index}"
+        for index in range(1, 204)
+    ]
+    lines.extend(
+        (
+            f"2026-08-26 12:04:00.000 | INFO | report - {model_secret}",
+            "2026-08-26 12:04:01.000 | ERROR | report - "
+            f"code=RUNTIME_FAILURE response={http_secret}",
+        )
     )
+    log_path.write_text("\n".join(lines), encoding="utf-8")
 
-    response = client.get("/api/report/log")
+    first = client.get("/api/report/log").get_json()
 
-    assert response.status_code == 200
-    payload = response.get_json()
-    assert payload["success"] is True
-    assert len(payload["log_lines"]) <= 200
-    assert secret not in repr(payload)
-    assert all(
-        set(entry) >= {"timestamp", "level", "message"}
-        for entry in payload["log_lines"]
-    )
+    assert first["success"] is True
+    assert len(first["log_lines"]) == 200
+    assert len(first["log_cursor"]) == 64
+    assert first["log_lines"][0]["sequence"] == 6
+    assert first["log_lines"][-1]["sequence"] == 205
+    assert set(first["log_lines"][-1]) == {
+        "sequence",
+        "timestamp",
+        "level",
+        "event_code",
+        "message",
+    }
+    assert first["log_lines"][-1]["event_code"] == "RUNTIME_FAILURE"
+    assert {entry["message"] for entry in first["log_lines"]} <= {
+        "报告日志事件",
+        "报告处理发生错误",
+        "报告服务运行失败",
+    }
+    assert model_secret not in repr(first)
+    assert http_secret not in repr(first)
+
+    with log_path.open("a", encoding="utf-8") as stream:
+        stream.write("\n2026-08-26 12:04:02.000 | INFO | report - later event")
+    second = client.get("/api/report/log").get_json()
+
+    assert len(second["log_lines"]) == 200
+    assert second["log_cursor"] != first["log_cursor"]
+    assert second["log_lines"][0]["sequence"] == 7
+    assert second["log_lines"][-1]["sequence"] == 206
 
 
 def test_download_requires_manifest_bound_state_file(report_api):

@@ -81,3 +81,27 @@ def test_report_generation_posts_current_run_id_and_query():
     assert "run_id: currentRunId" in body
     assert "query: currentRunQuery" in body
     assert "if (!currentRunId || !currentRunQuery)" in body
+
+
+def test_report_log_uses_cursor_snapshots_and_formats_structured_entries():
+    refresh = function_body("refreshReportLog")
+    load = function_body("loadReportLog")
+    render = function_body("renderReportLogSnapshot")
+    format_entry = function_body("formatReportLogEntry")
+
+    assert "let reportLogCursor" in TEMPLATE
+    assert "reportLogLineCount" not in TEMPLATE
+    assert "data.log_cursor !== reportLogCursor" in refresh
+    assert "data.log_lines.length > reportLogLineCount" not in refresh
+    assert "renderReportLogSnapshot(data)" in refresh
+    assert "renderReportLogSnapshot(data)" in load
+    assert "consoleOutput.replaceChildren()" in render
+    assert "reportLogCursor = data.log_cursor" in render
+    assert "entry.timestamp" in format_entry
+    assert "entry.level" in format_entry
+    assert "entry.message" in format_entry
+    assert "textContent = formatReportLogEntry(entry)" in render
+    assert "textContent = line" not in refresh + load + render
+    assert "typeof entry === 'string'" in format_entry
+    legacy_string_branch = format_entry.split("typeof entry === 'string'", 1)[1]
+    assert "entry" not in legacy_string_branch.split(";", 1)[0]
