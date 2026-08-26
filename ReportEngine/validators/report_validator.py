@@ -280,76 +280,84 @@ class ReportIntegrityValidator:
         """Validate raw HTML and its cross-object render manifest."""
         self.validate_raw_html(html_text)
         try:
-            from ReportEngine.renderers.html_renderer import ReportRenderContext, RenderManifest
+            from ReportEngine.renderers.html_renderer import (
+                FIXED_REPORT_CSS,
+                FIXED_REPORT_SCRIPT,
+                HTMLReportRenderer,
+                ReportRenderContext,
+                RenderManifest,
+            )
+            from ReportEngine.report_outline import Applicability
         except ImportError as exc:
             raise ReportEngineError("HTML_ASSEMBLY_INVALID", "renderer contracts unavailable") from exc
         if type(context) is not ReportRenderContext or type(manifest) is not RenderManifest:
             self._reject("render context or manifest is invalid")
 
-        soup = BeautifulSoup(html_text, "lxml")
-        section_nodes = soup.select("section[data-section-id]")
-        dom_section_ids = tuple(node.get("data-section-id") for node in section_nodes)
-        if dom_section_ids != manifest.section_ids:
-            self._reject("DOM section manifest mismatch")
-        if len(dom_section_ids) != len(set(dom_section_ids)):
-            self._reject("duplicate section id")
-
-        expected_order = tuple(
+        required_ids = tuple(
             item.section_id
             for item in context.outline.sections
-            if item.section_id in context.sections
-            and context.decisions.get(item.section_id) is not None
-            and context.decisions[item.section_id].status.value
-            in ("applicable", "system_required")
+            if context.decisions[item.section_id].status is Applicability.SYSTEM_REQUIRED
+            or (
+                context.decisions[item.section_id].status is Applicability.APPLICABLE
+                and item.required_when_applicable
+            )
         )
-        if dom_section_ids != expected_order:
-            self._reject("section order differs from outline")
-        required = set(manifest.applicable_required_section_ids)
-        if not required <= set(dom_section_ids):
-            self._reject("required applicable section is absent")
-        for node, section_id in zip(section_nodes, dom_section_ids):
+        if manifest.applicable_required_section_ids != required_ids:
+            self._reject("required section manifest differs from outline decisions")
+        if manifest.renderer_version != context.renderer_version:
+            self._reject("renderer version manifest mismatch")
+
+        try:
+            expected_html, expected_manifest = HTMLReportRenderer(
+                context.renderer_version
+            ).render(context)
+        except (ReportEngineError, TypeError, ValueError) as exc:
+            raise ReportEngineError(
+                "HTML_ASSEMBLY_INVALID", "render context cannot produce canonical HTML"
+            ) from exc
+        if manifest != expected_manifest:
+            self._reject("render manifest differs from canonical render")
+
+        soup = BeautifulSoup(html_text, "lxml")
+        scripts = soup.find_all("script")
+        if (
+            len(scripts) != 1
+            or scripts[0].attrs
+            or scripts[0].string != FIXED_REPORT_SCRIPT
+        ):
+            self._reject("report script differs from fixed program asset")
+        styles = soup.find_all("style")
+        if len(styles) != 1 or styles[0].attrs or styles[0].string != FIXED_REPORT_CSS:
+            self._reject("report style differs from fixed program asset")
+
+        for link in soup.select("a.source-ref[data-source-ref]"):
+            source_ref = link.get("data-source-ref")
+            if link.get("href") != "#source-{}".format(source_ref):
+                self._reject("source link target is invalid")
+            target = soup.find(id="source-{}".format(source_ref))
+            if (
+                target is None
+                or target.name != "li"
+                or target.get("data-source-ref") != source_ref
+            ):
+                self._reject("source link target is absent")
+
+        section_nodes = soup.select("section[data-section-id]")
+        for node in section_nodes:
+            section_id = node.get("data-section-id")
             try:
-                expected = context.outline.section(section_id)
+                outline_section = context.outline.section(section_id)
             except KeyError as exc:
                 raise ReportEngineError("HTML_ASSEMBLY_INVALID", "unknown section id") from exc
-            heading = node.find(["h2", "h3"])
+            heading_name = "h2" if outline_section.parent_id is None else "h3"
+            heading = node.find(heading_name, recursive=False)
             if heading is None or heading.get_text(" ", strip=True) != "{} {}".format(
-                expected.section_id, expected.title
+                outline_section.section_id, outline_section.title
             ):
-                self._reject("section heading differs from outline")
+                self._reject("section heading differs from outline hierarchy")
 
-        known_sources = {item.source_ref for item in context.catalog.fragments}
-        dom_sources = {
-            node.get("data-source-ref")
-            for node in soup.select("[data-source-ref]")
-            if node.get("data-source-ref") is not None
-        }
-        if tuple(sorted(dom_sources)) != manifest.source_refs or not dom_sources <= known_sources:
-            self._reject("source manifest mismatch")
-
-        known_datasets = {item.dataset_id for item in context.datasets.all()}
-        dom_tables = tuple(node.get("data-dataset-id") for node in soup.select("figure.report-table"))
-        dom_charts = tuple(node.get("data-dataset-id") for node in soup.select("svg.report-chart"))
-        if dom_tables != manifest.table_dataset_ids or dom_charts != manifest.chart_dataset_ids:
-            self._reject("dataset manifest mismatch")
-        if not set((*dom_tables, *dom_charts)) <= known_datasets:
-            self._reject("unknown rendered dataset")
-
-        for result in context.sections.values():
-            if result.section_id not in manifest.section_ids:
-                continue
-            for request in result.table_requests:
-                if dom_tables.count(request.dataset_id) != 1:
-                    self._reject("table request does not have exactly one table")
-            for request in result.chart_requests:
-                if dom_charts.count(request.dataset_id) != 1:
-                    self._reject("chart request does not have exactly one SVG")
-
-        sourced_facts = [
-            node for node in soup.select(".block-fact") if node.select_one("[data-source-ref]")
-        ]
-        if not sourced_facts:
-            self._reject("report contains no sourced fact")
+        if html_text != expected_html:
+            self._reject("HTML differs from canonical context render")
 
         seen_blocks = set()
         for result in context.sections.values():

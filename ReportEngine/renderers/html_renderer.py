@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 from html import escape
+from types import MappingProxyType
 from typing import Mapping, Optional
 
 from ReportEngine.errors import ReportEngineError
@@ -15,6 +17,67 @@ from ReportEngine.verified_datasets import VerifiedDatasetRegistry
 from .chart_renderer import ChartRenderer
 
 
+_SECTION_ID_RE = re.compile(r"[0-9]+\.[0-9]+\Z", re.ASCII)
+_SOURCE_REF_RE = re.compile(r"[QMIF][1-9][0-9]*\Z", re.ASCII)
+_DATASET_ID_RE = re.compile(r"D[1-9][0-9]*\Z", re.ASCII)
+_VERSION_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*\Z", re.ASCII)
+
+FIXED_REPORT_CSS = (
+    "body{font-family:system-ui,sans-serif;margin:0;color:#172033;background:#f7f8fa;line-height:1.65}"
+    "body[data-theme=dark]{color:#e5e7eb;background:#111827}header,main,footer{max-width:1040px;margin:auto;padding:24px}"
+    "section{padding:18px 0;border-top:1px solid #d7dce2}.block-recommendation{border-left:4px solid #d97706;padding-left:12px}"
+    "table{border-collapse:collapse;width:100%;display:block;overflow:auto}th,td{border:1px solid #cbd5e1;padding:8px;text-align:left}"
+    ".report-chart{display:block;width:100%;height:auto;min-height:260px}.toolbar{display:flex;gap:8px;flex-wrap:wrap}"
+    "@media print{.toolbar,#back-top{display:none}body{background:#fff;color:#000}}"
+)
+FIXED_REPORT_SCRIPT = (
+    "document.getElementById('theme-toggle').addEventListener('click',function(){document.body.dataset.theme=document.body.dataset.theme==='dark'?'light':'dark'});"
+    "document.getElementById('print-report').addEventListener('click',function(){window.print()});"
+    "document.getElementById('back-top').addEventListener('click',function(){window.scrollTo({top:0,behavior:'smooth'})});"
+)
+
+
+def _safe_scalar(value, field_name: str) -> str:
+    if type(value) is not str or not value or value != value.strip():
+        raise ValueError("{} must be a trimmed non-empty string".format(field_name))
+    if any(
+        ord(character) <= 0x1F
+        or 0x7F <= ord(character) <= 0x9F
+        or 0xD800 <= ord(character) <= 0xDFFF
+        or (ord(character) & 0xFFFF) in (0xFFFE, 0xFFFF)
+        or 0xFDD0 <= ord(character) <= 0xFDEF
+        for character in value
+    ):
+        raise ValueError("{} contains prohibited characters".format(field_name))
+    return value
+
+
+def _version(value, field_name: str) -> str:
+    value = _safe_scalar(value, field_name)
+    if _VERSION_RE.fullmatch(value) is None:
+        raise ValueError("{} must be an ASCII version identifier".format(field_name))
+    return value
+
+
+def _mapping(value, field_name: str):
+    if type(value) not in (dict, MappingProxyType):
+        raise ValueError("{} must be an exact dict or mapping proxy".format(field_name))
+    return dict(value)
+
+
+def _identifier_tuple(
+    value, field_name: str, pattern, *, unique: bool
+) -> tuple[str, ...]:
+    if type(value) not in (list, tuple):
+        raise ValueError("{} must be a list or tuple".format(field_name))
+    values = tuple(value)
+    if any(type(item) is not str or pattern.fullmatch(item) is None for item in values):
+        raise ValueError("{} contains an invalid identifier".format(field_name))
+    if unique and len(values) != len(set(values)):
+        raise ValueError("{} must contain unique identifiers".format(field_name))
+    return values
+
+
 @dataclass(frozen=True)
 class ReportRenderContext:
     query: str
@@ -24,6 +87,56 @@ class ReportRenderContext:
     catalog: ReportSourceCatalog
     datasets: VerifiedDatasetRegistry
     generated_at: str
+    renderer_version: str
+
+    def __post_init__(self) -> None:
+        query = _safe_scalar(self.query, "query")
+        generated_at = _safe_scalar(self.generated_at, "generated_at")
+        renderer_version = _version(self.renderer_version, "renderer_version")
+        if type(self.outline) is not ReportOutline:
+            raise ValueError("outline must be an exact ReportOutline")
+        if type(self.catalog) is not ReportSourceCatalog:
+            raise ValueError("catalog must be an exact ReportSourceCatalog")
+        if type(self.datasets) is not VerifiedDatasetRegistry:
+            raise ValueError("datasets must be an exact VerifiedDatasetRegistry")
+
+        decisions = _mapping(self.decisions, "decisions")
+        sections = _mapping(self.sections, "sections")
+        outline_ids = tuple(section.section_id for section in self.outline.sections)
+        for key, decision in decisions.items():
+            if type(key) is not str or type(decision) is not SectionDecision:
+                raise ValueError("decisions must map exact strings to SectionDecision values")
+            if key != decision.section_id:
+                raise ValueError("decision key must match its section ID")
+        if set(decisions) != set(outline_ids):
+            raise ValueError("decisions must exactly cover the outline")
+        for key, result in sections.items():
+            if type(key) is not str or type(result) is not SectionGenerationResult:
+                raise ValueError("sections must map exact strings to SectionGenerationResult values")
+            if key != result.section_id:
+                raise ValueError("section key must match its result section ID")
+            if key not in decisions:
+                raise ValueError("section result must belong to the outline")
+
+        object.__setattr__(self, "query", query)
+        object.__setattr__(self, "generated_at", generated_at)
+        object.__setattr__(self, "renderer_version", renderer_version)
+        object.__setattr__(
+            self,
+            "decisions",
+            MappingProxyType({section_id: decisions[section_id] for section_id in outline_ids}),
+        )
+        object.__setattr__(
+            self,
+            "sections",
+            MappingProxyType(
+                {
+                    section_id: sections[section_id]
+                    for section_id in outline_ids
+                    if section_id in sections
+                }
+            ),
+        )
 
 
 @dataclass(frozen=True)
@@ -35,18 +148,54 @@ class RenderManifest:
     applicable_required_section_ids: tuple[str, ...]
     renderer_version: str
 
+    def __post_init__(self) -> None:
+        section_ids = _identifier_tuple(
+            self.section_ids, "section_ids", _SECTION_ID_RE, unique=True
+        )
+        source_refs = _identifier_tuple(
+            self.source_refs, "source_refs", _SOURCE_REF_RE, unique=True
+        )
+        table_dataset_ids = _identifier_tuple(
+            self.table_dataset_ids, "table_dataset_ids", _DATASET_ID_RE, unique=False
+        )
+        chart_dataset_ids = _identifier_tuple(
+            self.chart_dataset_ids, "chart_dataset_ids", _DATASET_ID_RE, unique=False
+        )
+        required_ids = _identifier_tuple(
+            self.applicable_required_section_ids,
+            "applicable_required_section_ids",
+            _SECTION_ID_RE,
+            unique=True,
+        )
+        if not set(required_ids) <= set(section_ids):
+            raise ValueError("required section IDs must be rendered section IDs")
+        object.__setattr__(self, "section_ids", section_ids)
+        object.__setattr__(self, "source_refs", source_refs)
+        object.__setattr__(self, "table_dataset_ids", table_dataset_ids)
+        object.__setattr__(self, "chart_dataset_ids", chart_dataset_ids)
+        object.__setattr__(self, "applicable_required_section_ids", required_ids)
+        object.__setattr__(
+            self,
+            "renderer_version",
+            _version(self.renderer_version, "renderer_version"),
+        )
+
 
 class HTMLReportRenderer:
     """Render a verified report using fixed local assets and deterministic order."""
 
-    def __init__(self, renderer_version: str, chart_renderer: Optional[ChartRenderer] = None):
-        if type(renderer_version) is not str or not renderer_version.strip():
-            raise ValueError("renderer_version must be a non-empty string")
-        self.renderer_version = renderer_version
+    def __init__(
+        self, renderer_version: str, chart_renderer: Optional[ChartRenderer] = None
+    ):
+        self.renderer_version = _version(renderer_version, "renderer_version")
         self.chart_renderer = chart_renderer or ChartRenderer()
 
     def render(self, context: ReportRenderContext):
         self._validate_context(context)
+        if context.renderer_version != self.renderer_version:
+            raise ReportEngineError(
+                "HTML_ASSEMBLY_INVALID", "renderer version differs from context"
+            )
         sections_html = []
         rendered_sections = []
         rendered_sources = set()
@@ -59,11 +208,11 @@ class HTMLReportRenderer:
             if decision is None:
                 raise ReportEngineError("HTML_ASSEMBLY_INVALID", "section decision is missing")
             if result is None:
-                if decision.status in (Applicability.APPLICABLE, Applicability.SYSTEM_REQUIRED):
+                if self._is_required(outline_section, decision):
                     raise ReportEngineError("HTML_ASSEMBLY_INVALID", "required applicable section is absent")
                 continue
             if decision.status not in (Applicability.APPLICABLE, Applicability.SYSTEM_REQUIRED):
-                continue
+                raise ReportEngineError("HTML_ASSEMBLY_INVALID", "non-applicable section result is present")
             if result.section_id != outline_section.section_id or result.title != outline_section.title:
                 raise ReportEngineError("HTML_ASSEMBLY_INVALID", "section result differs from outline")
 
@@ -112,12 +261,15 @@ class HTMLReportRenderer:
                 rendered_sources.update(dataset.source_refs)
 
             section_id = escape(result.section_id, quote=True)
+            heading_tag = "h2" if outline_section.parent_id is None else "h3"
             sections_html.append(
-                '<section id="{}" data-section-id="{}"><h2>{} {}</h2>{}{}</section>'.format(
+                '<section id="{}" data-section-id="{}"><{}>{} {}</{}>{}{}</section>'.format(
                     section_id,
                     section_id,
+                    heading_tag,
                     escape(result.section_id, quote=True),
                     escape(result.title, quote=True),
+                    heading_tag,
                     "".join(blocks),
                     "".join(assets),
                 )
@@ -137,9 +289,7 @@ class HTMLReportRenderer:
         required = tuple(
             item.section_id
             for item in context.outline.sections
-            if item.required_when_applicable
-            and context.decisions[item.section_id].status
-            in (Applicability.APPLICABLE, Applicability.SYSTEM_REQUIRED)
+            if self._is_required(item, context.decisions[item.section_id])
         )
         return html_text, RenderManifest(
             section_ids=tuple(rendered_sections),
@@ -154,15 +304,13 @@ class HTMLReportRenderer:
     def _validate_context(context: ReportRenderContext) -> None:
         if type(context) is not ReportRenderContext:
             raise ValueError("render requires ReportRenderContext")
-        if type(context.outline) is not ReportOutline:
-            raise ValueError("render context outline is invalid")
-        if type(context.catalog) is not ReportSourceCatalog:
-            raise ValueError("render context catalog is invalid")
-        if type(context.datasets) is not VerifiedDatasetRegistry:
-            raise ValueError("render context datasets are invalid")
-        for value in (context.query, context.generated_at):
-            if type(value) is not str or not value.strip():
-                raise ValueError("render context text is invalid")
+
+    @staticmethod
+    def _is_required(outline_section, decision: SectionDecision) -> bool:
+        return decision.status is Applicability.SYSTEM_REQUIRED or (
+            decision.status is Applicability.APPLICABLE
+            and outline_section.required_when_applicable
+        )
 
     @staticmethod
     def _dataset_or_none(registry: VerifiedDatasetRegistry, dataset_id: str):
@@ -183,8 +331,8 @@ class HTMLReportRenderer:
             for row in dataset.rows
         )
         source_refs = " ".join(
-            '<span class="source-ref" data-source-ref="{}">{}</span>'.format(
-                escape(ref, quote=True), escape(ref, quote=True)
+            '<a class="source-ref" data-source-ref="{}" href="#source-{}">{}</a>'.format(
+                escape(ref, quote=True), escape(ref, quote=True), escape(ref, quote=True)
             )
             for ref in dataset.source_refs
         )
@@ -232,19 +380,6 @@ class HTMLReportRenderer:
             and context.decisions[section.section_id].status
             in (Applicability.APPLICABLE, Applicability.SYSTEM_REQUIRED)
         )
-        css = (
-            "body{font-family:system-ui,sans-serif;margin:0;color:#172033;background:#f7f8fa;line-height:1.65}"
-            "body[data-theme=dark]{color:#e5e7eb;background:#111827}header,main,footer{max-width:1040px;margin:auto;padding:24px}"
-            "section{padding:18px 0;border-top:1px solid #d7dce2}.block-recommendation{border-left:4px solid #d97706;padding-left:12px}"
-            "table{border-collapse:collapse;width:100%;display:block;overflow:auto}th,td{border:1px solid #cbd5e1;padding:8px;text-align:left}"
-            ".report-chart{display:block;width:100%;height:auto;min-height:260px}.toolbar{display:flex;gap:8px;flex-wrap:wrap}"
-            "@media print{.toolbar,#back-top{display:none}body{background:#fff;color:#000}}"
-        )
-        script = (
-            "document.getElementById('theme-toggle').addEventListener('click',function(){document.body.dataset.theme=document.body.dataset.theme==='dark'?'light':'dark'});"
-            "document.getElementById('print-report').addEventListener('click',function(){window.print()});"
-            "document.getElementById('back-top').addEventListener('click',function(){window.scrollTo({top:0,behavior:'smooth'})});"
-        )
         return (
             '<!DOCTYPE html><html lang="zh-CN"><head><meta charset="utf-8">'
             '<meta name="viewport" content="width=device-width,initial-scale=1">'
@@ -258,7 +393,7 @@ class HTMLReportRenderer:
             '<script>{}</script></body></html>'
         ).format(
             escape(context.query, quote=True),
-            css,
+            FIXED_REPORT_CSS,
             escape(context.query, quote=True),
             escape(context.generated_at, quote=True),
             toc,
@@ -267,8 +402,14 @@ class HTMLReportRenderer:
             sections_html,
             sources_html,
             escape(self.renderer_version, quote=True),
-            script,
+            FIXED_REPORT_SCRIPT,
         )
 
 
-__all__ = ["HTMLReportRenderer", "RenderManifest", "ReportRenderContext"]
+__all__ = [
+    "FIXED_REPORT_CSS",
+    "FIXED_REPORT_SCRIPT",
+    "HTMLReportRenderer",
+    "RenderManifest",
+    "ReportRenderContext",
+]

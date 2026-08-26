@@ -1,12 +1,19 @@
 from ReportEngine.input_contracts import ReportInputBundle
 from ReportEngine.renderers.html_renderer import ReportRenderContext
 from ReportEngine.report_outline import Applicability, OutlineSection, ReportOutline, SectionDecision
-from ReportEngine.section_contracts import ChartRequest, ContentBlock, SectionGenerationResult
+from ReportEngine.section_contracts import (
+    ChartRequest,
+    ContentBlock,
+    SectionGenerationResult,
+    TableRequest,
+)
 from ReportEngine.source_catalog import ReportSourceCatalog
 from ReportEngine.verified_datasets import VerifiedDatasetRegistry
 
 
-def make_render_context(*, with_dataset=True, model_text="样本中出现口味反馈。"):
+def make_render_context(
+    *, with_dataset=True, with_table=False, model_text="样本中出现口味反馈。"
+):
     bundle = ReportInputBundle.from_legacy(
         "麦当劳新品反馈",
         ["查询证据", "媒体证据", "## 反馈\n样本中出现口味反馈。\n\n|渠道|样本数（条）|\n|---|---:|\n|微博|12|\n|小红书|8|"],
@@ -24,11 +31,21 @@ def make_render_context(*, with_dataset=True, model_text="样本中出现口味�
     }
     datasets = VerifiedDatasetRegistry.from_catalog(catalog) if with_dataset else VerifiedDatasetRegistry.empty()
     charts = (ChartRequest("D1", "pie", "渠道样本"),) if with_dataset else ()
+    tables = (
+        (TableRequest("D1", "渠道明细", ("渠道", "样本数（条）")),)
+        if with_dataset and with_table
+        else ()
+    )
     result = SectionGenerationResult(
-        "4.1", "情感态度分析", (ContentBlock("fact", model_text, (source_ref,)),), (), charts,
+        "4.1",
+        "情感态度分析",
+        (ContentBlock("fact", model_text, (source_ref,)),),
+        tables,
+        charts,
     )
     return ReportRenderContext(
         query="麦当劳新品反馈", outline=outline, decisions=decisions,
         sections={"4.1": result}, catalog=catalog, datasets=datasets,
         generated_at="2026-08-24T00:00:00+08:00",
+        renderer_version="1",
     )
