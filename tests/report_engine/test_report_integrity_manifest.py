@@ -1,10 +1,14 @@
 from dataclasses import replace
+from types import SimpleNamespace
 
 import pytest
 
 from ReportEngine.errors import ReportEngineError
+from ReportEngine.renderers import html_renderer
 from ReportEngine.renderers.html_renderer import HTMLReportRenderer
-from ReportEngine.section_contracts import ChartRequest
+from ReportEngine.report_outline import Applicability, SectionDecision
+from ReportEngine.section_contracts import ContentBlock, SectionGenerationResult
+from ReportEngine.validators import report_validator
 from ReportEngine.validators.report_validator import ReportIntegrityValidator
 from tests.report_engine.render_fixtures import make_render_context
 
@@ -30,13 +34,26 @@ def test_manifest_rejects_unknown_source_or_external_resource():
         ReportIntegrityValidator().validate(broken, context, manifest)
 
 
-def test_validator_accepts_optional_applicable_omission():
+def test_validator_accepts_optional_applicable_omission_with_another_fact():
     context = make_render_context()
+    source_ref = context.sections["4.1"].blocks[0].source_refs[0]
     optional = replace(context.outline.section("4.1"), required_when_applicable=False)
+    decisions = dict(context.decisions)
+    decisions["4.0"] = SectionDecision(
+        "4.0", Applicability.APPLICABLE, "matching evidence", (source_ref,)
+    )
+    parent_result = SectionGenerationResult(
+        "4.0",
+        context.outline.section("4.0").title,
+        (ContentBlock("fact", "另一条有依据的事实。", (source_ref,)),),
+        (),
+        (),
+    )
     context = replace(
         context,
         outline=replace(context.outline, sections=(context.outline.section("4.0"), optional)),
-        sections={},
+        decisions=decisions,
+        sections={"4.0": parent_result},
     )
     html_text, manifest = HTMLReportRenderer("1").render(context)
 
@@ -105,17 +122,77 @@ def test_validator_rejects_extra_modified_or_attributed_fixed_assets(mutate):
         ReportIntegrityValidator().validate(mutate(html_text), context, manifest)
 
 
-def test_validator_accepts_duplicate_same_dataset_chart_requests():
-    context = make_render_context()
-    result = context.sections["4.1"]
-    result = replace(
-        result,
-        chart_requests=(
-            ChartRequest("D1", "pie", "第一张图"),
-            ChartRequest("D1", "pie", "第二张图"),
-        ),
+def test_validator_rejects_duplicate_facts_after_whitespace_and_case_normalization():
+    context = make_render_context(model_text="SAME fact")
+    source_ref = context.sections["4.1"].blocks[0].source_refs[0]
+    decisions = dict(context.decisions)
+    decisions["4.0"] = SectionDecision(
+        "4.0", Applicability.APPLICABLE, "matching evidence", (source_ref,)
     )
-    context = replace(context, sections={"4.1": result})
+    parent_result = SectionGenerationResult(
+        "4.0",
+        context.outline.section("4.0").title,
+        (ContentBlock("fact", "  same\tFACT  ", (source_ref,)),),
+        (),
+        (),
+    )
+    context = replace(
+        context,
+        decisions=decisions,
+        sections={"4.0": parent_result, "4.1": context.sections["4.1"]},
+    )
     html_text, manifest = HTMLReportRenderer("1").render(context)
 
-    ReportIntegrityValidator().validate(html_text, context, manifest)
+    with pytest.raises(ReportEngineError, match="duplicate factual block"):
+        ReportIntegrityValidator().validate(html_text, context, manifest)
+
+
+def test_validator_accepts_matching_state_section_manifest():
+    html_text, context, manifest = valid_rendered_report()
+    state = SimpleNamespace(
+        section_states={
+            "4.0": SimpleNamespace(status="not_applicable"),
+            "4.1": SimpleNamespace(status="validated"),
+        }
+    )
+
+    ReportIntegrityValidator().validate(html_text, context, manifest, state=state)
+
+
+@pytest.mark.parametrize(
+    "section_states",
+    (
+        {"4.0": SimpleNamespace(status="not_applicable")},
+        {
+            "4.0": SimpleNamespace(status="validated"),
+            "4.1": SimpleNamespace(status="validated"),
+        },
+    ),
+)
+def test_validator_rejects_malformed_or_mismatched_state_manifest(section_states):
+    html_text, context, manifest = valid_rendered_report()
+
+    with pytest.raises(ReportEngineError) as raised:
+        ReportIntegrityValidator().validate(
+            html_text,
+            context,
+            manifest,
+            state=SimpleNamespace(section_states=section_states),
+        )
+
+    assert raised.value.code == "HTML_ASSEMBLY_INVALID"
+
+
+def test_raw_validator_rejects_html_size_before_parser(monkeypatch):
+    html_text = "<!DOCTYPE html><html><head></head><body>content</body></html>"
+    monkeypatch.setattr(html_renderer, "MAX_HTML_BYTES", 20)
+
+    def unexpected_parser(*_args, **_kwargs):
+        raise AssertionError("parser must not run for oversized HTML")
+
+    monkeypatch.setattr(report_validator, "BeautifulSoup", unexpected_parser)
+
+    with pytest.raises(ReportEngineError, match="size limit") as raised:
+        ReportIntegrityValidator.validate_raw_html(html_text)
+
+    assert raised.value.code == "HTML_ASSEMBLY_INVALID"

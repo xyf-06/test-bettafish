@@ -10,8 +10,12 @@ from typing import Mapping, Optional
 
 from ReportEngine.errors import ReportEngineError
 from ReportEngine.report_outline import Applicability, ReportOutline, SectionDecision
-from ReportEngine.section_contracts import SectionGenerationResult
+from ReportEngine.section_contracts import (
+    SectionGenerationResult,
+    SectionValidationContext,
+)
 from ReportEngine.source_catalog import ReportSourceCatalog, SourceFragment
+from ReportEngine.validators.section_validator import SectionValidator
 from ReportEngine.verified_datasets import VerifiedDatasetRegistry
 
 from .chart_renderer import ChartRenderer
@@ -21,6 +25,13 @@ _SECTION_ID_RE = re.compile(r"[0-9]+\.[0-9]+\Z", re.ASCII)
 _SOURCE_REF_RE = re.compile(r"[QMIF][1-9][0-9]*\Z", re.ASCII)
 _DATASET_ID_RE = re.compile(r"D[1-9][0-9]*\Z", re.ASCII)
 _VERSION_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*\Z", re.ASCII)
+
+MAX_RENDER_SECTIONS = 256
+MAX_RENDER_BLOCKS = 4096
+MAX_RENDER_TEXT_CHARS = 2_000_000
+MAX_DATASET_ROWS = 5_000
+MAX_RENDER_CELLS = 100_000
+MAX_HTML_BYTES = 10 * 1024 * 1024
 
 FIXED_REPORT_CSS = (
     "body{font-family:system-ui,sans-serif;margin:0;color:#172033;background:#f7f8fa;line-height:1.65}"
@@ -78,6 +89,102 @@ def _identifier_tuple(
     return values
 
 
+def _context_text_values(context):
+    yield context.query
+    yield context.generated_at
+    yield context.renderer_version
+    yield context.outline.template_id
+    yield context.outline.template_name
+    yield context.outline.version
+    for section in context.outline.sections:
+        yield section.section_id
+        yield section.title
+        if section.parent_id is not None:
+            yield section.parent_id
+        yield from section.evidence_facets
+        yield from section.allowed_content_types
+        yield from section.allowed_chart_types
+    for decision in context.decisions.values():
+        yield decision.section_id
+        yield decision.reason
+        yield from decision.source_refs
+    for result in context.sections.values():
+        yield result.section_id
+        yield result.title
+        for block in result.blocks:
+            yield block.type
+            yield block.text
+            yield from block.source_refs
+        for request in result.table_requests:
+            yield request.dataset_id
+            yield request.title
+            yield from request.visible_columns
+        for request in result.chart_requests:
+            yield request.dataset_id
+            yield request.chart_type
+            yield request.title
+    for fragment in context.catalog.fragments:
+        yield fragment.source_ref
+        yield fragment.engine
+        if fragment.source_file is not None:
+            yield fragment.source_file
+        yield from fragment.heading_path
+        yield fragment.content
+        yield from fragment.upstream_citations
+        yield from fragment.evidence_ids
+    for dataset in context.datasets.all():
+        yield dataset.dataset_id
+        yield dataset.title
+        yield from dataset.columns
+        for row in dataset.rows:
+            yield from row
+        yield from dataset.labels
+        yield dataset.unit
+        yield dataset.series_name
+        yield from dataset.source_refs
+        yield dataset.extraction_method
+        yield dataset.content_digest
+
+
+def _validate_resource_bounds(context) -> None:
+    if len(context.outline.sections) > MAX_RENDER_SECTIONS:
+        raise ValueError("render context exceeds section limit")
+    if sum(len(result.blocks) for result in context.sections.values()) > MAX_RENDER_BLOCKS:
+        raise ValueError("render context exceeds block limit")
+
+    cells = 0
+    for dataset in context.datasets.all():
+        if len(dataset.rows) > MAX_DATASET_ROWS:
+            raise ValueError("render context exceeds dataset row limit")
+        cells += sum(len(row) for row in dataset.rows)
+        if cells > MAX_RENDER_CELLS:
+            raise ValueError("render context exceeds cell limit")
+
+    text_chars = 0
+    for value in _context_text_values(context):
+        text_chars += len(value)
+        if text_chars > MAX_RENDER_TEXT_CHARS:
+            raise ValueError("render context exceeds text limit")
+
+
+def _html_size(html_text: str) -> int:
+    if len(html_text) > MAX_HTML_BYTES:
+        return len(html_text)
+    try:
+        return len(html_text.encode("utf-8"))
+    except UnicodeEncodeError as exc:
+        raise ReportEngineError(
+            "HTML_ASSEMBLY_INVALID", "HTML output contains invalid text"
+        ) from exc
+
+
+def _require_html_size(html_text: str) -> None:
+    if _html_size(html_text) > MAX_HTML_BYTES:
+        raise ReportEngineError(
+            "HTML_ASSEMBLY_INVALID", "HTML output exceeds size limit"
+        )
+
+
 @dataclass(frozen=True)
 class ReportRenderContext:
     query: str
@@ -117,6 +224,15 @@ class ReportRenderContext:
                 raise ValueError("section key must match its result section ID")
             if key not in decisions:
                 raise ValueError("section result must belong to the outline")
+        known_source_refs = {
+            fragment.source_ref for fragment in self.catalog.fragments
+        }
+        if any(
+            source_ref not in known_source_refs
+            for decision in decisions.values()
+            for source_ref in decision.source_refs
+        ):
+            raise ValueError("decision source reference is absent from catalog")
 
         object.__setattr__(self, "query", query)
         object.__setattr__(self, "generated_at", generated_at)
@@ -137,6 +253,7 @@ class ReportRenderContext:
                 }
             ),
         )
+        _validate_resource_bounds(self)
 
 
 @dataclass(frozen=True)
@@ -188,7 +305,18 @@ class HTMLReportRenderer:
         self, renderer_version: str, chart_renderer: Optional[ChartRenderer] = None
     ):
         self.renderer_version = _version(renderer_version, "renderer_version")
-        self.chart_renderer = chart_renderer or ChartRenderer()
+        canonical_chart_renderer = ChartRenderer()
+        if chart_renderer is None:
+            chart_renderer = canonical_chart_renderer
+        elif type(chart_renderer) is not ChartRenderer:
+            raise ValueError("chart_renderer must be an exact ChartRenderer")
+        elif (
+            chart_renderer.width != canonical_chart_renderer.width
+            or chart_renderer.height != canonical_chart_renderer.height
+            or chart_renderer.palette != canonical_chart_renderer.palette
+        ):
+            raise ValueError("chart_renderer must use canonical configuration")
+        self.chart_renderer = chart_renderer
 
     def render(self, context: ReportRenderContext):
         self._validate_context(context)
@@ -196,6 +324,7 @@ class HTMLReportRenderer:
             raise ReportEngineError(
                 "HTML_ASSEMBLY_INVALID", "renderer version differs from context"
             )
+        self._validate_sections(context)
         sections_html = []
         rendered_sections = []
         rendered_sources = set()
@@ -286,6 +415,7 @@ class HTMLReportRenderer:
             for ref in sorted(rendered_sources)
         )
         html_text = self._document(context, "".join(sections_html), sources_html)
+        _require_html_size(html_text)
         required = tuple(
             item.section_id
             for item in context.outline.sections
@@ -304,6 +434,85 @@ class HTMLReportRenderer:
     def _validate_context(context: ReportRenderContext) -> None:
         if type(context) is not ReportRenderContext:
             raise ValueError("render requires ReportRenderContext")
+
+    @classmethod
+    def _validate_sections(cls, context: ReportRenderContext) -> None:
+        factual_refs = set()
+        system_results = []
+        for outline_section in context.outline.sections:
+            result = context.sections.get(outline_section.section_id)
+            decision = context.decisions[outline_section.section_id]
+            if result is None:
+                continue
+            if decision.status not in (
+                Applicability.APPLICABLE,
+                Applicability.SYSTEM_REQUIRED,
+            ):
+                raise ReportEngineError(
+                    "HTML_ASSEMBLY_INVALID",
+                    "non-applicable section result is present",
+                )
+            if decision.status is Applicability.SYSTEM_REQUIRED:
+                system_results.append((outline_section, result))
+                continue
+            cls._validate_section_result(
+                context,
+                outline_section,
+                result,
+                frozenset(decision.source_refs),
+            )
+            factual_refs.update(
+                ref
+                for block in result.blocks
+                if block.type == "fact"
+                for ref in block.source_refs
+            )
+
+        allowed_system_refs = frozenset(factual_refs)
+        for outline_section, result in system_results:
+            cls._validate_section_result(
+                context,
+                outline_section,
+                result,
+                allowed_system_refs,
+            )
+
+        if not any(
+            block.type == "fact" and block.source_refs
+            for result in context.sections.values()
+            for block in result.blocks
+        ):
+            raise ReportEngineError(
+                "HTML_ASSEMBLY_INVALID",
+                "report contains no sourced fact",
+            )
+
+    @staticmethod
+    def _validate_section_result(
+        context,
+        outline_section,
+        result,
+        allowed_source_refs,
+    ) -> None:
+        allowed_datasets = context.datasets.all()
+        allowed_dataset_ids = frozenset(
+            dataset.dataset_id for dataset in allowed_datasets
+        )
+        allowed_columns = {
+            dataset.dataset_id: frozenset(dataset.columns)
+            for dataset in allowed_datasets
+        }
+        validation_context = SectionValidationContext(
+            expected_section_id=outline_section.section_id,
+            expected_title=outline_section.title,
+            allowed_source_refs=allowed_source_refs,
+            allowed_dataset_ids=allowed_dataset_ids,
+            allowed_table_columns=allowed_columns,
+            allowed_chart_types=frozenset(outline_section.allowed_chart_types),
+            allowed_content_types=frozenset(outline_section.allowed_content_types),
+            requires_fact="fact" in outline_section.allowed_content_types,
+        )
+        SectionValidator.validate(result, validation_context)
 
     @staticmethod
     def _is_required(outline_section, decision: SectionDecision) -> bool:
@@ -410,6 +619,12 @@ __all__ = [
     "FIXED_REPORT_CSS",
     "FIXED_REPORT_SCRIPT",
     "HTMLReportRenderer",
+    "MAX_DATASET_ROWS",
+    "MAX_HTML_BYTES",
+    "MAX_RENDER_BLOCKS",
+    "MAX_RENDER_CELLS",
+    "MAX_RENDER_SECTIONS",
+    "MAX_RENDER_TEXT_CHARS",
     "RenderManifest",
     "ReportRenderContext",
 ]

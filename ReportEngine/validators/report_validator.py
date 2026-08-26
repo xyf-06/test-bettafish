@@ -257,6 +257,14 @@ class ReportIntegrityValidator:
         """Validate raw HTML without relying on parser recovery behavior."""
         if not isinstance(html_text, str):
             cls._reject("HTML output must be text")
+        try:
+            from ReportEngine.renderers.html_renderer import _require_html_size
+
+            _require_html_size(html_text)
+        except ImportError as exc:
+            raise ReportEngineError(
+                "HTML_ASSEMBLY_INVALID", "renderer contracts unavailable"
+            ) from exc
         if not html_text.strip():
             cls._reject("HTML output is empty")
 
