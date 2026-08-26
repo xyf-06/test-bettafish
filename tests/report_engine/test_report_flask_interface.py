@@ -85,6 +85,46 @@ class BarrierAgent(SuccessfulAgent):
         return result
 
 
+class BoundaryPathAgent(SuccessfulAgent):
+    def __init__(self, root, path_kind):
+        super().__init__(root)
+        self.path_kind = path_kind
+
+    def generate_report(self, **kwargs):
+        output = self.root / "final_reports"
+        output.mkdir(exist_ok=True)
+        token = kwargs["task_id"][:64]
+        report = output / f"final_report_{token}_new.html"
+        state_path = output / f"report_state_{token}_new.json"
+        if self.path_kind == "outside_report":
+            report = self.root / f"outside_{token}.html"
+        elif self.path_kind == "outside_state":
+            state_path = self.root / f"outside_{token}.json"
+        elif self.path_kind == "temp_report":
+            report = output / f"final_report_{token}_new.tmp.html"
+        elif self.path_kind == "temp_state":
+            state_path = output / f"report_state_{token}_new.tmp.json"
+        report.write_text("report", encoding="utf-8")
+        state = ReportState(task_id=kwargs["task_id"], query=kwargs["query"])
+        state.mark_processing()
+        state.section_states["1.0"] = SectionRunState(
+            "1.0", required=True, status="validated"
+        )
+        state.mark_rendering()
+        state.mark_render_validated()
+        state.mark_completed(report)
+        state.save_to_file(state_path)
+        self.state = state
+        return {
+            "html_content": "report",
+            "report_filename": report.name,
+            "report_filepath": str(report),
+            "report_relative_path": report.name,
+            "state_filepath": str(state_path),
+            "state_relative_path": state_path.name,
+        }
+
+
 class FailingAgent:
     state = SimpleNamespace(
         status="failed", render_status="failed", integrity_validated=False
@@ -419,3 +459,141 @@ def test_failed_run_never_deletes_preexisting_same_run_artifacts(
     assert task.status == "error"
     assert prior_report.read_text(encoding="utf-8") == "prior report"
     assert prior_state_path.is_file()
+
+
+@pytest.mark.parametrize(
+    "path_kind", ("outside_report", "outside_state", "temp_report", "temp_state")
+)
+def test_publication_rejects_outside_or_temporary_report_artifacts(
+    report_api, monkeypatch, path_kind
+):
+    _, store, root = report_api
+    task = running_task(store)
+    monkeypatch.setattr(
+        flask_interface, "report_agent", BoundaryPathAgent(root, path_kind)
+    )
+
+    flask_interface.run_report_generation(task, QUERY, bundle())
+
+    assert task.status == "error"
+    assert task.error_code == "REPORT_NOT_READY"
+    assert store.load(RUN_ID, "report").status == "failed"
+
+
+def test_snapshot_permission_failure_becomes_queryable_runtime_failure(
+    report_api, monkeypatch
+):
+    _, store, _ = report_api
+    task = running_task(store)
+
+    def fail_snapshot():
+        raise PermissionError("source secret in denied directory")
+
+    monkeypatch.setattr(flask_interface, "_output_artifact_snapshot", fail_snapshot)
+
+    flask_interface.run_report_generation(task, QUERY, bundle())
+
+    assert task.status == "error"
+    assert task.error_code == "RUNTIME_FAILURE"
+    assert "source secret" not in repr(task.to_dict())
+    assert store.load(RUN_ID, "report").status == "failed"
+
+
+@pytest.mark.parametrize("sibling_kind", ("outside", "temp"))
+def test_long_run_id_cleans_valid_owned_artifact_with_malformed_sibling(
+    report_api, monkeypatch, sibling_kind
+):
+    _, store, root = report_api
+    run_id = "r" * 80
+    token = run_id[:64]
+    store.create_running(run_id, "report", QUERY, total_paragraphs=1)
+    task = flask_interface.ReportTask(QUERY, run_id)
+    flask_interface.current_task = task
+    output = root / "final_reports"
+    output.mkdir(exist_ok=True)
+    report = output / f"final_report_query_{token}_new.html"
+    sibling = (
+        root / f"outside_{token}.json"
+        if sibling_kind == "outside"
+        else output / f"report_state_{token}_new.tmp.json"
+    )
+
+    class CorruptSiblingAgent:
+        state = SimpleNamespace(
+            task_id=run_id,
+            query=QUERY,
+            status="validated",
+            render_status="validated",
+            integrity_validated=True,
+        )
+
+        def generate_report(self, **_kwargs):
+            report.write_text("new report", encoding="utf-8")
+            sibling.write_text("{}", encoding="utf-8")
+            return {
+                "html_content": "new report",
+                "report_filename": report.name,
+                "report_filepath": str(report),
+                "report_relative_path": report.name,
+                "state_filepath": str(sibling),
+                "state_relative_path": sibling.name,
+            }
+
+    monkeypatch.setattr(flask_interface, "report_agent", CorruptSiblingAgent())
+
+    flask_interface.run_report_generation(task, QUERY, bundle())
+
+    assert task.status == "error"
+    assert not report.exists()
+    assert sibling.is_file()
+    assert store.load(run_id, "report").status == "failed"
+
+
+@pytest.mark.parametrize(
+    ("route_name", "method", "url"),
+    (
+        ("status", "get", f"/api/report/status?run_id={RUN_ID}&query={QUERY}"),
+        ("progress", "get", f"/api/report/progress/{RUN_ID}"),
+        ("result", "get", f"/api/report/result/{RUN_ID}"),
+        ("result_json", "get", f"/api/report/result/{RUN_ID}/json"),
+        ("download", "get", f"/api/report/download/{RUN_ID}"),
+        ("cancel", "post", f"/api/report/cancel/{RUN_ID}"),
+        ("templates", "get", "/api/report/templates"),
+        ("templates_read", "get", "/api/report/templates"),
+    ),
+)
+def test_generic_endpoint_failures_are_sanitized(
+    report_api, monkeypatch, route_name, method, url
+):
+    client, _, _ = report_api
+
+    def secret_failure(*_args, **_kwargs):
+        raise RuntimeError("source prompt secret must not escape")
+
+    if route_name == "status":
+        monkeypatch.setattr(
+            flask_interface.report_coordinator,
+            "inspect_dependencies",
+            secret_failure,
+        )
+    elif route_name == "progress":
+        monkeypatch.setattr(flask_interface, "_task_for_run", secret_failure)
+    elif route_name in {"result", "result_json", "download"}:
+        monkeypatch.setattr(flask_interface, "current_task", None)
+        monkeypatch.setattr(flask_interface, "_load_completed_report", secret_failure)
+    elif route_name == "cancel":
+        task = flask_interface.ReportTask(QUERY, RUN_ID)
+        task.status = "running"
+        monkeypatch.setattr(flask_interface, "current_task", task)
+        monkeypatch.setattr(flask_interface.manifest_store, "load", secret_failure)
+    elif route_name == "templates":
+        monkeypatch.setattr(flask_interface.os.path, "exists", secret_failure)
+    else:
+        monkeypatch.setattr(flask_interface, "open", secret_failure, raising=False)
+
+    response = getattr(client, method)(url)
+    payload = response.get_json()
+
+    assert response.status_code == 500
+    assert payload["error_code"] == "RUNTIME_FAILURE"
+    assert "source prompt secret" not in repr(payload)

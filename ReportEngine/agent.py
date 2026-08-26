@@ -32,6 +32,19 @@ from .writers import AtomicReportWriter
 ProgressCallback = Callable[[Dict[str, Any]], None]
 
 
+def publication_run_token(task_id: str) -> str:
+    """Return the exact run token embedded in unique publication filenames."""
+    if type(task_id) is not str or not task_id:
+        raise ValueError("task_id must be a non-empty string")
+    token = "".join(
+        character for character in task_id
+        if character.isalnum() or character in "-_"
+    )[:64]
+    if not token:
+        raise ValueError("task_id has no filename-safe characters")
+    return token
+
+
 def _relative_result_path(path: Path) -> str:
     try:
         return os.path.relpath(path, Path.cwd())
@@ -398,9 +411,7 @@ class ReportAgent:
         query_safe = "".join(
             char for char in query if char.isalnum() or char in "-_"
         )[:30] or "report"
-        task_safe = "".join(
-            char for char in self.state.task_id if char.isalnum() or char in "-_"
-        )[:64]
+        task_safe = publication_run_token(self.state.task_id)
         stem = f"{query_safe}_{task_safe}_{timestamp}_{suffix}"
         output = Path(self.config.OUTPUT_DIR)
         return PublicationPaths(

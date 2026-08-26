@@ -12,7 +12,7 @@ from pathlib import Path
 from flask import Blueprint, request, jsonify, Response, send_file
 from typing import Dict, Any
 from loguru import logger
-from .agent import ReportAgent, create_agent
+from .agent import ReportAgent, create_agent, publication_run_token
 from .errors import ReportEngineError
 from .run_manifest import ReportInputBundle, ReportRunCoordinator
 from .state import ReportState
@@ -226,7 +226,7 @@ def _load_completed_report(run_id: str) -> tuple[RunManifest, Path, str]:
             candidate.relative_to(allowed_dir)
         except ValueError as exc:
             raise RunStateError("RUN_MANIFEST_INVALID", "最终报告路径越界") from exc
-        if candidate.suffix.lower() != suffix or not candidate.is_file():
+        if not _is_formal_artifact(candidate, suffix) or not candidate.is_file():
             raise RunStateError(code, "最终报告绑定文件不存在")
         return candidate
 
@@ -297,6 +297,16 @@ def _report_not_ready():
     ), 400
 
 
+def _runtime_failure_response(message: str = "报告服务处理失败"):
+    return jsonify(
+        {
+            "success": False,
+            "error_code": "RUNTIME_FAILURE",
+            "error": message,
+        }
+    ), 500
+
+
 def _mark_report_manifest_failed(task: ReportTask, query: str, code: str) -> None:
     try:
         existing = manifest_store.load(task.run_id, "report")
@@ -352,12 +362,12 @@ def _agent_publication_validated(
     }
     if type(result) is not dict or not required <= set(result):
         return False
-    report_path = Path(result["report_filepath"])
-    state_path = Path(result["state_filepath"])
+    report_path = _formal_output_artifact(result["report_filepath"], ".html")
+    state_path = _formal_output_artifact(result["state_filepath"], ".json")
     if (
         not result["html_content"]
-        or report_path.name.startswith(".")
-        or report_path.suffix.lower() != ".html"
+        or report_path is None
+        or state_path is None
         or not report_path.is_file()
         or not state_path.is_file()
     ):
@@ -392,6 +402,31 @@ def _output_artifact_snapshot() -> frozenset[Path]:
         return frozenset()
 
 
+def _is_formal_artifact(path: Path, suffix: str) -> bool:
+    name = path.name.casefold()
+    name_parts = name.split(".")
+    return (
+        not name.startswith(".")
+        and path.suffix.casefold() == suffix
+        and "tmp" not in name_parts
+        and "temp" not in name_parts
+    )
+
+
+def _formal_output_artifact(value: Any, suffix: str) -> Path | None:
+    if type(value) is not str or not value:
+        return None
+    candidate = Path(value).resolve()
+    allowed_dir = (
+        report_coordinator.project_root / settings.OUTPUT_DIR
+    ).resolve()
+    try:
+        candidate.relative_to(allowed_dir)
+    except ValueError:
+        return None
+    return candidate if _is_formal_artifact(candidate, suffix) else None
+
+
 def _owned_result_paths(
     result: Dict[str, Any],
     task: ReportTask,
@@ -399,26 +434,19 @@ def _owned_result_paths(
 ) -> tuple[Path, ...]:
     if type(result) is not dict:
         return ()
-    allowed_dir = (
-        report_coordinator.project_root / settings.OUTPUT_DIR
-    ).resolve()
     owned = []
+    try:
+        run_token = publication_run_token(task.run_id)
+    except ValueError:
+        return ()
     for key, suffix in (("report_filepath", ".html"), ("state_filepath", ".json")):
-        value = result.get(key)
-        if type(value) is not str or not value:
-            return ()
-        candidate = Path(value).resolve()
-        try:
-            candidate.relative_to(allowed_dir)
-        except ValueError:
-            return ()
+        candidate = _formal_output_artifact(result.get(key), suffix)
         if (
-            candidate.suffix.lower() != suffix
-            or candidate.name.startswith(".")
-            or task.run_id not in candidate.name
+            candidate is None
+            or run_token not in candidate.name
             or candidate in preexisting
         ):
-            return ()
+            continue
         owned.append(candidate)
     return tuple(owned)
 
@@ -441,8 +469,9 @@ def run_report_generation(
 ):
     """在后台线程中运行报告生成"""
     owned_paths: tuple[Path, ...] = ()
-    preexisting_artifacts = _output_artifact_snapshot()
+    preexisting_artifacts: frozenset[Path] = frozenset()
     try:
+        preexisting_artifacts = _output_artifact_snapshot()
         with task_lock:
             task.update_status("running", 10)
 
@@ -581,12 +610,9 @@ def get_status():
         })
     except RunStateError as e:
         return jsonify({'success': False, 'error_code': e.code, 'error': str(e)}), 400
-    except Exception as e:
-        logger.exception(f"获取Report Engine状态失败: {str(e)}")
-        return jsonify({
-            'success': False,
-            'error': str(e)
-        }), 500
+    except Exception:
+        logger.exception("Unexpected Report Engine status failure")
+        return _runtime_failure_response("获取报告状态失败")
 
 
 @report_bp.route('/generate', methods=['POST'])
@@ -719,12 +745,9 @@ def get_progress(task_id: str):
         })
     except RunStateError as e:
         return jsonify({'success': False, 'error_code': e.code, 'error': str(e)}), 400
-    except Exception as e:
-        logger.exception(f"获取报告生成进度失败: {str(e)}")
-        return jsonify({
-            'success': False,
-            'error': str(e)
-        }), 500
+    except Exception:
+        logger.exception("Unexpected report progress failure")
+        return _runtime_failure_response("获取报告进度失败")
 
 
 @report_bp.route('/result/<task_id>', methods=['GET'])
@@ -751,12 +774,9 @@ def get_result(task_id: str):
         )
     except RunStateError:
         return _report_not_ready()
-    except Exception as e:
-        logger.exception(f"获取报告生成结果失败: {str(e)}")
-        return jsonify({
-            'success': False,
-            'error': str(e)
-        }), 500
+    except Exception:
+        logger.exception("Unexpected report result failure")
+        return _runtime_failure_response("获取报告结果失败")
 
 
 @report_bp.route('/result/<task_id>/json', methods=['GET'])
@@ -784,12 +804,9 @@ def get_result_json(task_id: str):
         })
     except RunStateError:
         return _report_not_ready()
-    except Exception as e:
-        logger.exception(f"获取报告生成结果失败: {str(e)}")
-        return jsonify({
-            'success': False,
-            'error': str(e)
-        }), 500
+    except Exception:
+        logger.exception("Unexpected report JSON result failure")
+        return _runtime_failure_response("获取报告结果失败")
 
 
 @report_bp.route('/download/<task_id>', methods=['GET'])
@@ -814,12 +831,9 @@ def download_report(task_id: str):
         )
     except RunStateError:
         return _report_not_ready()
-    except Exception as e:
-        logger.exception(f"下载报告失败: {str(e)}")
-        return jsonify({
-            'success': False,
-            'error': str(e)
-        }), 500
+    except Exception:
+        logger.exception("Unexpected report download failure")
+        return _runtime_failure_response("下载报告失败")
 
 
 @report_bp.route('/cancel/<task_id>', methods=['POST'])
@@ -866,12 +880,9 @@ def cancel_task(task_id: str):
                     'error': '任务不存在或无法取消'
                 }), 404
 
-    except Exception as e:
-        logger.exception(f"取消报告生成任务失败: {str(e)}")
-        return jsonify({
-            'success': False,
-            'error': str(e)
-        }), 500
+    except Exception:
+        logger.exception("Unexpected report cancellation failure")
+        return _runtime_failure_response("取消报告任务失败")
 
 
 @report_bp.route('/templates', methods=['GET'])
@@ -881,6 +892,7 @@ def get_templates():
         if not report_agent:
             return jsonify({
                 'success': False,
+                'error_code': 'RUNTIME_FAILURE',
                 'error': 'Report Engine未初始化'
             }), 500
 
@@ -903,6 +915,7 @@ def get_templates():
                         })
                     except Exception as e:
                         logger.exception(f"读取模板失败 {filename}: {str(e)}")
+                        raise
 
         return jsonify({
             'success': True,
@@ -910,12 +923,9 @@ def get_templates():
             'template_dir': template_dir
         })
 
-    except Exception as e:
-        logger.exception(f"获取可用模板列表失败: {str(e)}")
-        return jsonify({
-            'success': False,
-            'error': str(e)
-        }), 500
+    except Exception:
+        logger.exception("Unexpected report template listing failure")
+        return _runtime_failure_response("获取报告模板失败")
 
 
 # 错误处理
@@ -933,6 +943,7 @@ def internal_error(error):
     logger.exception(f"服务器内部错误: {str(error)}")
     return jsonify({
         'success': False,
+        'error_code': 'RUNTIME_FAILURE',
         'error': '服务器内部错误'
     }), 500
 
