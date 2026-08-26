@@ -530,7 +530,7 @@ def test_validator_rejects_content_type_not_allowed_by_outline():
     )
 
 
-def test_validator_rejects_unknown_and_duplicate_table_datasets():
+def test_validator_rejects_unknown_and_exact_duplicate_table_requests():
     unknown = SectionGenerationResult(
         "2.1",
         "Volume trend",
@@ -542,11 +542,16 @@ def test_validator_rejects_unknown_and_duplicate_table_datasets():
         "2.1",
         "Volume trend",
         (ContentBlock("fact", "Observed.", ("Q1",)),),
-        (
-            TableRequest("D1", "First view", ("week",)),
-            TableRequest("D1", "Second view", ("week",)),
-        ),
+        (TableRequest("D1", "First view", ("week",)),),
         (),
+    )
+    object.__setattr__(
+        duplicate,
+        "table_requests",
+        (
+            duplicate.table_requests[0],
+            TableRequest("D1", "First view", ("week",)),
+        ),
     )
     for result in (unknown, duplicate):
         assert_error(
@@ -555,22 +560,28 @@ def test_validator_rejects_unknown_and_duplicate_table_datasets():
         )
 
 
-def test_validator_rejects_unknown_duplicate_or_disallowed_chart_requests():
+def test_validator_rejects_unknown_exact_duplicate_or_disallowed_chart_requests():
     block = (ContentBlock("fact", "Observed.", ("Q1",)),)
+    duplicate = SectionGenerationResult(
+        "2.1",
+        "Volume trend",
+        block,
+        (),
+        (ChartRequest("D1", "line", "First"),),
+    )
+    object.__setattr__(
+        duplicate,
+        "chart_requests",
+        (
+            duplicate.chart_requests[0],
+            ChartRequest("D1", "line", "First"),
+        ),
+    )
     results = (
         SectionGenerationResult(
             "2.1", "Volume trend", block, (), (ChartRequest("D2", "line", "Unknown"),)
         ),
-        SectionGenerationResult(
-            "2.1",
-            "Volume trend",
-            block,
-            (),
-            (
-                ChartRequest("D1", "line", "First"),
-                ChartRequest("D1", "bar", "Second"),
-            ),
-        ),
+        duplicate,
         SectionGenerationResult(
             "2.1", "Volume trend", block, (), (ChartRequest("D1", "bar", "Bars"),)
         ),
@@ -584,6 +595,25 @@ def test_validator_rejects_unknown_duplicate_or_disallowed_chart_requests():
 
 def test_validator_allows_same_dataset_once_as_table_and_chart():
     assert SectionValidator.validate(valid_result(), valid_context()) is None
+
+
+def test_validator_allows_distinct_same_dataset_table_and_chart_requests():
+    block = (ContentBlock("fact", "Observed.", ("Q1",)),)
+    result = SectionGenerationResult(
+        "2.1",
+        "Volume trend",
+        block,
+        (
+            TableRequest("D1", "Week view", ("week",)),
+            TableRequest("D1", "Mention view", ("mentions",)),
+        ),
+        (
+            ChartRequest("D1", "line", "First trend"),
+            ChartRequest("D1", "line", "Second trend"),
+        ),
+    )
+
+    assert SectionValidator.validate(result, valid_context()) is None
 
 
 def test_validator_rejects_invented_or_missing_table_column_metadata():

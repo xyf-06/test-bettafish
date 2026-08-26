@@ -62,12 +62,12 @@ class SectionValidator:
         if context.requires_fact and not has_fact:
             cls._reject_schema("Generated section requires at least one fact block.")
 
-        table_dataset_ids = set()
+        table_requests = set()
         for request in result.table_requests:
             allowed_columns = context.allowed_table_columns.get(request.dataset_id)
             if (
                 request.dataset_id not in context.allowed_dataset_ids
-                or request.dataset_id in table_dataset_ids
+                or request in table_requests
                 or allowed_columns is None
                 or not set(request.visible_columns) <= allowed_columns
             ):
@@ -76,18 +76,18 @@ class SectionValidator:
                 set(request.visible_columns)
             ):
                 cls._reject_schema("Table requests require unique visible columns.")
-            table_dataset_ids.add(request.dataset_id)
+            table_requests.add(request)
 
-        chart_dataset_ids = set()
+        chart_requests = set()
         for request in result.chart_requests:
             if (
                 request.dataset_id not in context.allowed_dataset_ids
-                or request.dataset_id in chart_dataset_ids
+                or request in chart_requests
                 or request.chart_type not in _KNOWN_CHART_TYPES
                 or request.chart_type not in context.allowed_chart_types
             ):
                 cls._reject_chart_data()
-            chart_dataset_ids.add(request.dataset_id)
+            chart_requests.add(request)
 
         return None
 

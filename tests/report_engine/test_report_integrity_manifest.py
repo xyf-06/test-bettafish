@@ -7,7 +7,7 @@ from ReportEngine.errors import ReportEngineError
 from ReportEngine.renderers import html_renderer
 from ReportEngine.renderers.html_renderer import HTMLReportRenderer
 from ReportEngine.report_outline import Applicability, SectionDecision
-from ReportEngine.section_contracts import ContentBlock, SectionGenerationResult
+from ReportEngine.section_contracts import ChartRequest, ContentBlock, SectionGenerationResult
 from ReportEngine.validators import report_validator
 from ReportEngine.validators.report_validator import ReportIntegrityValidator
 from tests.report_engine.render_fixtures import make_render_context
@@ -106,6 +106,24 @@ def test_validator_rejects_forged_table_content(mutate):
         ReportIntegrityValidator().validate(mutate(html_text), context, manifest)
 
 
+def test_validator_rejects_context_with_dataset_outside_section_evidence():
+    html_text, context, manifest = valid_rendered_report()
+    block_ref = context.sections["4.1"].blocks[0].source_refs[0]
+    decisions = dict(context.decisions)
+    decisions["4.1"] = SectionDecision(
+        "4.1", Applicability.APPLICABLE, "text evidence only", (block_ref,)
+    )
+
+    with pytest.raises(ReportEngineError) as raised:
+        ReportIntegrityValidator().validate(
+            html_text,
+            replace(context, decisions=decisions),
+            manifest,
+        )
+
+    assert raised.value.code == "HTML_ASSEMBLY_INVALID"
+
+
 @pytest.mark.parametrize(
     "mutate",
     (
@@ -120,6 +138,23 @@ def test_validator_rejects_extra_modified_or_attributed_fixed_assets(mutate):
 
     with pytest.raises(ReportEngineError):
         ReportIntegrityValidator().validate(mutate(html_text), context, manifest)
+
+
+def test_validator_accepts_distinct_same_dataset_charts_in_canonical_order():
+    context = make_render_context()
+    result = replace(
+        context.sections["4.1"],
+        chart_requests=(
+            ChartRequest("D1", "pie", "第一张图"),
+            ChartRequest("D1", "pie", "第二张图"),
+        ),
+    )
+    context = replace(context, sections={"4.1": result})
+    html_text, manifest = HTMLReportRenderer("1").render(context)
+
+    ReportIntegrityValidator().validate(html_text, context, manifest)
+
+    assert manifest.chart_dataset_ids == ("D1", "D1")
 
 
 def test_validator_rejects_duplicate_facts_after_whitespace_and_case_normalization():

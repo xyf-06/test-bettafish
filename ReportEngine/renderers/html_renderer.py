@@ -494,7 +494,11 @@ class HTMLReportRenderer:
         result,
         allowed_source_refs,
     ) -> None:
-        allowed_datasets = context.datasets.all()
+        allowed_datasets = tuple(
+            dataset
+            for dataset in context.datasets.all()
+            if set(dataset.source_refs) <= allowed_source_refs
+        )
         allowed_dataset_ids = frozenset(
             dataset.dataset_id for dataset in allowed_datasets
         )

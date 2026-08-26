@@ -214,7 +214,7 @@ def test_renderer_revalidates_content_permissions():
     assert raised.value.code == "SECTION_SCHEMA_INVALID"
 
 
-def test_renderer_revalidates_duplicate_dataset_requests():
+def test_renderer_allows_distinct_same_dataset_charts_in_request_order():
     context = make_render_context()
     result = replace(
         context.sections["4.1"],
@@ -223,11 +223,25 @@ def test_renderer_revalidates_duplicate_dataset_requests():
             ChartRequest("D1", "pie", "第二张图"),
         ),
     )
+    context = replace(context, sections={"4.1": result})
+
+    html_text, manifest = HTMLReportRenderer("1").render(context)
+    charts = BeautifulSoup(html_text, "lxml").select("svg.report-chart")
+
+    assert manifest.chart_dataset_ids == ("D1", "D1")
+    assert [chart.title.get_text() for chart in charts] == ["第一张图", "第二张图"]
+
+
+def test_renderer_rejects_dataset_not_bound_to_section_evidence():
+    context = make_render_context()
+    block_ref = context.sections["4.1"].blocks[0].source_refs[0]
+    decisions = dict(context.decisions)
+    decisions["4.1"] = SectionDecision(
+        "4.1", Applicability.APPLICABLE, "text evidence only", (block_ref,)
+    )
 
     with pytest.raises(ReportEngineError) as raised:
-        HTMLReportRenderer("1").render(
-            replace(context, sections={"4.1": result})
-        )
+        HTMLReportRenderer("1").render(replace(context, decisions=decisions))
 
     assert raised.value.code == "CHART_DATA_UNVERIFIED"
 
@@ -245,6 +259,38 @@ def test_system_required_section_uses_validated_factual_citation_union():
 
     assert manifest.section_ids == ("4.0", "4.1")
     assert "反馈概览事实。" in html_text
+
+
+def test_system_required_section_rejects_dataset_outside_factual_citation_union():
+    context = _with_parent_fact(make_render_context())
+    parent = replace(
+        context.outline.section("4.0"), allowed_chart_types=("pie",)
+    )
+    outline = replace(
+        context.outline,
+        sections=(parent, context.outline.section("4.1")),
+    )
+    decisions = dict(context.decisions)
+    decisions["4.0"] = SectionDecision(
+        "4.0", Applicability.SYSTEM_REQUIRED, "required summary", ()
+    )
+    sections = dict(context.sections)
+    sections["4.0"] = replace(
+        sections["4.0"],
+        chart_requests=(ChartRequest("D1", "pie", "摘要图"),),
+    )
+
+    with pytest.raises(ReportEngineError) as raised:
+        HTMLReportRenderer("1").render(
+            replace(
+                context,
+                outline=outline,
+                decisions=decisions,
+                sections=sections,
+            )
+        )
+
+    assert raised.value.code == "CHART_DATA_UNVERIFIED"
 
 
 def test_renderer_uses_deterministic_heading_hierarchy():
@@ -275,7 +321,26 @@ def test_same_dataset_chart_requests_across_sections_render_in_outline_order():
         sections["4.1"],
         chart_requests=(ChartRequest("D1", "pie", "第二张图"),),
     )
-    context = replace(context, outline=outline, sections=sections)
+    decisions = dict(context.decisions)
+    decisions["4.0"] = SectionDecision(
+        "4.0",
+        Applicability.APPLICABLE,
+        "matching evidence",
+        tuple(
+            dict.fromkeys(
+                (
+                    *decisions["4.0"].source_refs,
+                    *context.datasets.get("D1").source_refs,
+                )
+            )
+        ),
+    )
+    context = replace(
+        context,
+        outline=outline,
+        decisions=decisions,
+        sections=sections,
+    )
 
     html_text, manifest = HTMLReportRenderer("1").render(context)
     charts = BeautifulSoup(html_text, "lxml").select("svg.report-chart")

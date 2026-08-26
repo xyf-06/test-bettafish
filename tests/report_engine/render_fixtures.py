@@ -25,11 +25,23 @@ def make_render_context(
     section = OutlineSection("4.1", "情感态度分析", 1, "4.0", True, ("反馈",), ("fact",), ("pie",))
     outline = ReportOutline("brand_reputation", "企业品牌声誉分析报告模板", "1", (parent, section))
     source_ref = next(fragment.source_ref for fragment in catalog.fragments if "反馈" in fragment.content)
+    datasets = VerifiedDatasetRegistry.from_catalog(catalog) if with_dataset else VerifiedDatasetRegistry.empty()
+    authorized_refs = tuple(
+        dict.fromkeys(
+            (
+                source_ref,
+                *(
+                    ref
+                    for dataset in datasets.all()
+                    for ref in dataset.source_refs
+                ),
+            )
+        )
+    )
     decisions = {
         "4.0": SectionDecision("4.0", Applicability.NOT_APPLICABLE, "parent omitted", ()),
-        "4.1": SectionDecision("4.1", Applicability.APPLICABLE, "matching evidence", (source_ref,)),
+        "4.1": SectionDecision("4.1", Applicability.APPLICABLE, "matching evidence", authorized_refs),
     }
-    datasets = VerifiedDatasetRegistry.from_catalog(catalog) if with_dataset else VerifiedDatasetRegistry.empty()
     charts = (ChartRequest("D1", "pie", "渠道样本"),) if with_dataset else ()
     tables = (
         (TableRequest("D1", "渠道明细", ("渠道", "样本数（条）")),)
