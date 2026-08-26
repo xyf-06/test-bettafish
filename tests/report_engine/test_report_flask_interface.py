@@ -1,0 +1,242 @@
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+from flask import Flask
+
+from ReportEngine.errors import ReportEngineError
+from ReportEngine import flask_interface
+from ReportEngine.run_manifest import ReportInputBundle, ReportRunCoordinator
+from SingleEngineApp.run_state import RunManifestStore
+
+
+RUN_ID = "20260826_report_api_test"
+QUERY = "test query"
+
+
+class SuccessfulAgent:
+    def __init__(self, root, *, completed=True):
+        self.root = Path(root)
+        self.state = SimpleNamespace(
+            status="completed" if completed else "validated",
+            render_status="validated",
+            integrity_validated=True,
+        )
+
+    def generate_report(self, **kwargs):
+        kwargs["progress_callback"](
+            {
+                "section_id": "1.0",
+                "status": "validated",
+                "applicable_section_count": 2,
+                "validated_section_count": 1,
+                "omitted_section_count": 1,
+            }
+        )
+        output = self.root / "final_reports"
+        output.mkdir(exist_ok=True)
+        report = output / f"{kwargs['task_id']}.html"
+        state = output / f"{kwargs['task_id']}.json"
+        report.write_text("<!doctype html><html><body>ok</body></html>", encoding="utf-8")
+        state.write_text("{}", encoding="utf-8")
+        return {
+            "html_content": report.read_text(encoding="utf-8"),
+            "report_filename": report.name,
+            "report_filepath": str(report),
+            "report_relative_path": f"final_reports/{report.name}",
+            "state_filepath": str(state),
+            "state_relative_path": f"final_reports/{state.name}",
+        }
+
+
+class FailingAgent:
+    state = SimpleNamespace(
+        status="failed", render_status="failed", integrity_validated=False
+    )
+
+    def generate_report(self, **_kwargs):
+        raise ReportEngineError(
+            "REQUIRED_SECTION_FAILED", "required section 1.0 failed"
+        )
+
+
+class UnexpectedFailingAgent:
+    state = SimpleNamespace(
+        status="failed", render_status="failed", integrity_validated=False
+    )
+
+    def generate_report(self, **_kwargs):
+        raise RuntimeError("raw source secret should not escape")
+
+
+@pytest.fixture
+def report_api(tmp_path, monkeypatch):
+    store = RunManifestStore(tmp_path)
+    coordinator = ReportRunCoordinator(tmp_path, store=store)
+    monkeypatch.setattr(flask_interface, "manifest_store", store)
+    monkeypatch.setattr(flask_interface, "report_coordinator", coordinator)
+    monkeypatch.setattr(flask_interface, "current_task", None)
+    monkeypatch.setattr(flask_interface, "report_agent", SuccessfulAgent(tmp_path))
+    app = Flask(__name__)
+    app.register_blueprint(flask_interface.report_bp, url_prefix="/api/report")
+    app.config["TESTING"] = True
+    return app.test_client(), store, tmp_path
+
+
+def bundle():
+    return ReportInputBundle(
+        reports=["Q", "M", "I"], report_paths=("q", "m", "i"), forum_logs=""
+    )
+
+
+def running_task(store):
+    store.create_running(RUN_ID, "report", QUERY, total_paragraphs=1)
+    task = flask_interface.ReportTask(QUERY, RUN_ID)
+    flask_interface.current_task = task
+    return task
+
+
+def test_progress_never_fakes_completed_for_unknown_task(report_api):
+    client, _, _ = report_api
+
+    response = client.get("/api/report/progress/missing-task")
+
+    assert response.status_code == 404
+    assert response.get_json()["error_code"] == "TASK_NOT_FOUND"
+
+
+def test_report_task_serialization_contains_safe_section_and_run_fields(report_api):
+    _, _, _ = report_api
+    task = flask_interface.ReportTask(QUERY, RUN_ID, custom_template="raw prompt")
+    task.update_section_progress(
+        {
+            "section_id": "2.1",
+            "applicable_section_count": 3,
+            "validated_section_count": 2,
+            "omitted_section_count": 1,
+        }
+    )
+
+    payload = task.to_dict()
+
+    assert payload["run_id"] == RUN_ID
+    assert payload["current_section_id"] == "2.1"
+    assert payload["validated_section_count"] == 2
+    assert "custom_template" not in payload
+    assert "raw prompt" not in repr(payload)
+
+
+def test_success_assigns_result_only_after_agent_completed_publication(report_api):
+    _, store, _ = report_api
+    task = running_task(store)
+
+    flask_interface.run_report_generation(task, QUERY, bundle())
+
+    assert task.status == "completed"
+    assert task.report_validated is True
+    assert task.report_file_ready is True
+    assert task.current_section_id == "1.0"
+    assert store.load(RUN_ID, "report").status == "completed"
+
+
+def test_uncompleted_agent_state_cannot_claim_returned_files(report_api, monkeypatch):
+    _, store, root = report_api
+    task = running_task(store)
+    monkeypatch.setattr(
+        flask_interface, "report_agent", SuccessfulAgent(root, completed=False)
+    )
+
+    flask_interface.run_report_generation(task, QUERY, bundle())
+
+    assert task.status == "error"
+    assert task.error_code == "REPORT_NOT_READY"
+    assert task.html_content == ""
+    assert task.report_file_path == ""
+    assert store.load(RUN_ID, "report").status == "failed"
+
+
+def test_required_section_error_is_exposed_without_html(report_api, monkeypatch):
+    client, store, _ = report_api
+    task = running_task(store)
+    monkeypatch.setattr(flask_interface, "report_agent", FailingAgent())
+
+    flask_interface.run_report_generation(task, QUERY, bundle())
+    payload = client.get(f"/api/report/progress/{RUN_ID}").get_json()["task"]
+
+    assert payload["status"] == "error"
+    assert payload["error_code"] == "REQUIRED_SECTION_FAILED"
+    assert payload["has_result"] is False
+    assert payload["report_file_ready"] is False
+    assert flask_interface.current_task is task
+
+
+def test_unexpected_error_is_stable_and_does_not_expose_source(report_api, monkeypatch):
+    client, store, _ = report_api
+    task = running_task(store)
+    monkeypatch.setattr(flask_interface, "report_agent", UnexpectedFailingAgent())
+
+    flask_interface.run_report_generation(task, QUERY, bundle())
+    payload = client.get(f"/api/report/progress/{RUN_ID}").get_json()["task"]
+
+    assert payload["error_code"] == "RUNTIME_FAILURE"
+    assert "raw source secret" not in repr(payload)
+
+
+def test_download_rejects_temporary_or_unvalidated_path(report_api):
+    client, _, root = report_api
+    task = flask_interface.ReportTask(QUERY, RUN_ID)
+    task.status = "running"
+    task.report_file_path = str(root / "final_reports" / ".report.tmp")
+    flask_interface.current_task = task
+
+    response = client.get(f"/api/report/download/{RUN_ID}")
+
+    assert response.status_code == 400
+    assert response.get_json()["error_code"] == "REPORT_NOT_READY"
+
+
+def test_cancelled_task_remains_queryable(report_api):
+    client, store, _ = report_api
+    task = running_task(store)
+    task.update_status("running", 20)
+
+    cancelled = client.post(f"/api/report/cancel/{RUN_ID}")
+    progress = client.get(f"/api/report/progress/{RUN_ID}")
+
+    assert cancelled.status_code == 200
+    assert progress.status_code == 200
+    assert progress.get_json()["task"]["status"] == "cancelled"
+
+
+def test_generate_unexpected_boundary_error_is_sanitized(report_api, monkeypatch):
+    client, _, _ = report_api
+
+    def fail_inspection(_run_id, _query):
+        raise RuntimeError("raw source secret should not escape")
+
+    monkeypatch.setattr(
+        flask_interface.report_coordinator,
+        "inspect_dependencies",
+        fail_inspection,
+    )
+
+    response = client.post(
+        "/api/report/generate", json={"run_id": RUN_ID, "query": QUERY}
+    )
+    payload = response.get_json()
+
+    assert response.status_code == 500
+    assert payload["error_code"] == "RUNTIME_FAILURE"
+    assert "raw source secret" not in repr(payload)
+
+
+def test_download_requires_manifest_bound_state_file(report_api):
+    client, store, _ = report_api
+    task = running_task(store)
+    flask_interface.run_report_generation(task, QUERY, bundle())
+    Path(task.state_file_path).unlink()
+
+    response = client.get(f"/api/report/download/{RUN_ID}")
+
+    assert response.status_code == 400
+    assert response.get_json()["error_code"] == "REPORT_NOT_READY"

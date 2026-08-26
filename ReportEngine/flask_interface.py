@@ -4,15 +4,19 @@ Report Engine Flask接口
 """
 
 import os
-import json
+import hashlib
+import inspect
 import threading
-import time
 from datetime import datetime
+from pathlib import Path
 from flask import Blueprint, request, jsonify, Response, send_file
 from typing import Dict, Any
 from loguru import logger
 from .agent import ReportAgent, create_agent
+from .errors import ReportEngineError
+from .run_manifest import ReportInputBundle, ReportRunCoordinator
 from .utils.config import settings
+from SingleEngineApp.run_state import RunManifest, RunManifestStore, RunStateError
 
 
 # 创建Blueprint
@@ -22,6 +26,13 @@ report_bp = Blueprint('report_engine', __name__)
 report_agent = None
 current_task = None
 task_lock = threading.Lock()
+PROJECT_ROOT = Path(__file__).resolve().parents[1]
+manifest_store = RunManifestStore(PROJECT_ROOT)
+report_coordinator = ReportRunCoordinator(
+    PROJECT_ROOT,
+    store=manifest_store,
+    readiness_timeout_seconds=settings.REPORT_ENGINE_READINESS_TIMEOUT_SECONDS,
+)
 
 
 def initialize_report_engine():
@@ -39,14 +50,16 @@ def initialize_report_engine():
 class ReportTask:
     """报告生成任务"""
 
-    def __init__(self, query: str, task_id: str, custom_template: str = ""):
-        self.task_id = task_id
+    def __init__(self, query: str, run_id: str, custom_template: str = ""):
+        self.task_id = run_id
+        self.run_id = run_id
         self.query = query
         self.custom_template = custom_template
         self.status = "pending"  # pending, running, completed, error
         self.progress = 0
         self.result = None
         self.error_message = ""
+        self.error_code = ""
         self.created_at = datetime.now()
         self.updated_at = datetime.now()
         self.html_content = ""
@@ -55,122 +68,395 @@ class ReportTask:
         self.report_file_name = ""
         self.state_file_path = ""
         self.state_file_relative_path = ""
+        self.current_section_id = ""
+        self.applicable_section_count = 0
+        self.validated_section_count = 0
+        self.omitted_section_count = 0
+        self.report_validated = False
+        self.manifest_path = ""
 
-    def update_status(self, status: str, progress: int = None, error_message: str = ""):
+    @property
+    def report_file_ready(self) -> bool:
+        if not (
+            self.status == "completed"
+            and self.report_validated
+            and self.report_file_path
+        ):
+            return False
+        path = Path(self.report_file_path)
+        return not path.name.startswith(".") and path.suffix.lower() == ".html"
+
+    def update_status(
+        self,
+        status: str,
+        progress: int = None,
+        error_message: str = "",
+        error_code: str = "",
+    ):
         """更新任务状态"""
         self.status = status
         if progress is not None:
             self.progress = progress
-        if error_message:
-            self.error_message = error_message
+        self.error_message = error_message
+        self.error_code = error_code
+        self.updated_at = datetime.now()
+
+    def update_section_progress(self, event: Dict[str, Any]) -> None:
+        section_id = event.get("section_id", self.current_section_id)
+        if isinstance(section_id, str):
+            self.current_section_id = section_id[:64]
+        for name in (
+            "applicable_section_count",
+            "validated_section_count",
+            "omitted_section_count",
+        ):
+            value = event.get(name, getattr(self, name))
+            if type(value) is int and value >= 0:
+                setattr(self, name, value)
+        if self.applicable_section_count:
+            self.progress = min(
+                85,
+                30
+                + int(
+                    55
+                    * min(
+                        self.validated_section_count,
+                        self.applicable_section_count,
+                    )
+                    / self.applicable_section_count
+                ),
+            )
         self.updated_at = datetime.now()
 
     def to_dict(self) -> Dict[str, Any]:
         """转换为字典格式"""
         return {
             'task_id': self.task_id,
+            'run_id': self.run_id,
             'query': self.query,
             'status': self.status,
             'progress': self.progress,
             'error_message': self.error_message,
+            'error_code': self.error_code,
             'created_at': self.created_at.isoformat(),
             'updated_at': self.updated_at.isoformat(),
-            'has_result': bool(self.html_content),
-            'report_file_ready': bool(self.report_file_path),
+            'has_result': bool(
+                self.status == "completed"
+                and self.report_validated
+                and self.html_content
+            ),
+            'report_file_ready': self.report_file_ready,
             'report_file_name': self.report_file_name,
-            'report_file_path': self.report_file_relative_path
+            'report_file_path': (
+                self.report_file_relative_path if self.report_file_ready else ""
+            ),
+            'current_section_id': self.current_section_id,
+            'applicable_section_count': self.applicable_section_count,
+            'validated_section_count': self.validated_section_count,
+            'omitted_section_count': self.omitted_section_count,
+            'report_validated': self.report_validated,
+            'manifest_path': self.manifest_path,
         }
 
 
-def check_engines_ready() -> Dict[str, Any]:
-    """检查三个子引擎是否都有新文件"""
-    directories = {
-        'insight': 'insight_engine_streamlit_reports',
-        'media': 'media_engine_streamlit_reports',
-        'query': 'query_engine_streamlit_reports'
+def _manifest_task(manifest: RunManifest) -> Dict[str, Any]:
+    status = {
+        "running": "running",
+        "completed": "completed",
+        "failed": "error",
+    }[manifest.status]
+    artifact_ready = False
+    if manifest.status == "completed":
+        try:
+            _load_completed_report(manifest.run_id)
+            artifact_ready = True
+        except RunStateError:
+            artifact_ready = False
+    report_path = manifest.report_path if artifact_ready else ""
+    return {
+        "task_id": manifest.run_id,
+        "run_id": manifest.run_id,
+        "query": manifest.query,
+        "status": status,
+        "progress": 100 if status == "completed" else 0 if status == "error" else 10,
+        "error_message": manifest.error_message,
+        "error_code": manifest.error_code,
+        "created_at": manifest.created_at,
+        "updated_at": manifest.updated_at,
+        "has_result": artifact_ready,
+        "report_file_ready": artifact_ready,
+        "report_file_name": Path(report_path).name if report_path else "",
+        "report_file_path": report_path,
+        "current_section_id": "",
+        "applicable_section_count": manifest.total_paragraphs,
+        "validated_section_count": manifest.completed_paragraphs,
+        "omitted_section_count": 0,
+        "report_validated": artifact_ready,
+        "manifest_path": "",
     }
 
-    forum_log_path = 'logs/forum.log'
 
-    if not report_agent:
-        return {
-            'ready': False,
-            'error': 'Report Engine未初始化'
+def _task_for_run(run_id: str) -> Dict[str, Any] | None:
+    if current_task and current_task.run_id == run_id:
+        return current_task.to_dict()
+    manifest = manifest_store.load(run_id, "report")
+    return _manifest_task(manifest) if manifest else None
+
+
+def _load_completed_report(run_id: str) -> tuple[RunManifest, Path, str]:
+    manifest = manifest_store.load(run_id, "report")
+    if manifest is None:
+        raise RunStateError("RUN_MANIFEST_NOT_FOUND", "没有找到最终报告任务")
+    if manifest.status != "completed":
+        raise RunStateError("RUN_INCOMPLETE", "最终报告尚未完成")
+    project_root = report_coordinator.project_root
+    allowed_dir = (project_root / settings.OUTPUT_DIR).resolve()
+
+    def bound_file(value: str, code: str, suffix: str) -> Path:
+        relative = Path(value)
+        if relative.is_absolute() or relative.name.startswith("."):
+            raise RunStateError("RUN_MANIFEST_INVALID", "最终报告路径无效")
+        candidate = (project_root / relative).resolve()
+        try:
+            candidate.relative_to(allowed_dir)
+        except ValueError as exc:
+            raise RunStateError("RUN_MANIFEST_INVALID", "最终报告路径越界") from exc
+        if candidate.suffix.lower() != suffix or not candidate.is_file():
+            raise RunStateError(code, "最终报告绑定文件不存在")
+        return candidate
+
+    report_path = bound_file(manifest.report_path, "RUN_REPORT_MISSING", ".html")
+    bound_file(manifest.state_path, "RUN_STATE_INVALID", ".json")
+    content = report_path.read_bytes()
+    if hashlib.sha256(content).hexdigest() != manifest.content_digest:
+        raise RunStateError("RUN_REPORT_DIGEST_MISMATCH", "最终报告摘要不匹配")
+    try:
+        html = content.decode("utf-8")
+    except UnicodeDecodeError as exc:
+        raise RunStateError("RUN_STATE_INVALID", "最终报告不是有效 UTF-8") from exc
+    return manifest, report_path, html
+
+
+def _safe_manifest_path(run_id: str) -> str:
+    try:
+        path = manifest_store.manifest_path(run_id, "report").resolve()
+        return path.relative_to(report_coordinator.project_root).as_posix()
+    except (AttributeError, ValueError, RunStateError):
+        return ""
+
+
+def _report_not_ready():
+    return jsonify(
+        {
+            "success": False,
+            "error_code": "REPORT_NOT_READY",
+            "error": "报告尚未通过发布校验",
         }
+    ), 400
 
-    return report_agent.check_input_files(
-        directories['insight'],
-        directories['media'],
-        directories['query'],
-        forum_log_path
+
+def _mark_report_manifest_failed(task: ReportTask, query: str, code: str) -> None:
+    try:
+        existing = manifest_store.load(task.run_id, "report")
+        if existing is not None and existing.status == "running":
+            manifest_store.mark_failed(
+                task.run_id,
+                "report",
+                query=query,
+                error_code=code,
+                error_message="最终报告生成失败",
+            )
+    except RunStateError:
+        logger.exception("Failed to persist report failure manifest")
+
+
+def _agent_generate_kwargs(
+    task: ReportTask,
+    query: str,
+    input_bundle: ReportInputBundle,
+    custom_template: str,
+    progress_callback,
+) -> Dict[str, Any]:
+    kwargs = {
+        "query": query,
+        "reports": input_bundle.reports,
+        "forum_logs": input_bundle.forum_logs,
+        "custom_template": custom_template,
+        "save_report": True,
+        "task_id": task.run_id,
+    }
+    try:
+        parameters = inspect.signature(report_agent.generate_report).parameters
+    except (TypeError, ValueError):
+        parameters = {}
+    if "progress_callback" in parameters or any(
+        parameter.kind is inspect.Parameter.VAR_KEYWORD
+        for parameter in parameters.values()
+    ):
+        kwargs["progress_callback"] = progress_callback
+    return kwargs
+
+
+def _agent_publication_validated(result: Dict[str, Any]) -> bool:
+    required = {
+        "html_content",
+        "report_filename",
+        "report_filepath",
+        "report_relative_path",
+        "state_filepath",
+        "state_relative_path",
+    }
+    if type(result) is not dict or not required <= set(result):
+        return False
+    report_path = Path(result["report_filepath"])
+    state_path = Path(result["state_filepath"])
+    if (
+        not result["html_content"]
+        or report_path.name.startswith(".")
+        or report_path.suffix.lower() != ".html"
+        or not report_path.is_file()
+        or not state_path.is_file()
+    ):
+        return False
+    agent_state = getattr(report_agent, "state", None)
+    if agent_state is None:
+        return True
+    return (
+        getattr(agent_state, "status", None) == "completed"
+        and getattr(agent_state, "render_status", None) == "validated"
+        and getattr(agent_state, "integrity_validated", None) is True
     )
 
 
-def run_report_generation(task: ReportTask, query: str, custom_template: str = ""):
+def run_report_generation(
+    task: ReportTask,
+    query: str,
+    input_bundle: ReportInputBundle,
+    custom_template: str = "",
+):
     """在后台线程中运行报告生成"""
-    global current_task
-
     try:
-        task.update_status("running", 10)
-
-        # 检查输入文件
-        check_result = check_engines_ready()
-        if not check_result['ready']:
-            task.update_status("error", 0, f"输入文件未准备就绪: {check_result.get('missing_files', [])}")
-            return
-
-        task.update_status("running", 30)
-
-        # 加载输入文件
-        content = report_agent.load_input_files(check_result['latest_files'])
-
-        task.update_status("running", 50)
-
-        # 生成报告
-        generation_result = report_agent.generate_report(
-            query=query,
-            reports=content['reports'],
-            forum_logs=content['forum_logs'],
-            custom_template=custom_template,
-            save_report=True
-        )
-
-        html_report = generation_result.get('html_content', '')
-
-        task.update_status("running", 90)
-
-        # 保存结果
-        task.html_content = html_report
-        task.report_file_path = generation_result.get('report_filepath', '')
-        task.report_file_relative_path = generation_result.get('report_relative_path', '')
-        task.report_file_name = generation_result.get('report_filename', '')
-        task.state_file_path = generation_result.get('state_filepath', '')
-        task.state_file_relative_path = generation_result.get('state_relative_path', '')
-        task.update_status("completed", 100)
-
-    except Exception as e:
-        logger.exception(f"报告生成过程中发生错误: {str(e)}")
-        task.update_status("error", 0, str(e))
-        # 只在出错时清理任务
         with task_lock:
-            if current_task and current_task.task_id == task.task_id:
-                current_task = None
+            task.update_status("running", 10)
+
+        def on_progress(event):
+            with task_lock:
+                if task.status == "running":
+                    task.update_section_progress(event)
+
+        generation_result = report_agent.generate_report(
+            **_agent_generate_kwargs(
+                task, query, input_bundle, custom_template, on_progress
+            )
+        )
+        if not _agent_publication_validated(generation_result):
+            raise ReportEngineError(
+                "REPORT_NOT_READY",
+                "report agent did not complete validated publication",
+            )
+
+        manifest_store.mark_completed(
+            task.run_id,
+            "report",
+            query=query,
+            report_path=generation_result["report_filepath"],
+            state_path=generation_result["state_filepath"],
+            completed_paragraphs=1,
+            total_paragraphs=1,
+        )
+        with task_lock:
+            if task.status == "cancelled":
+                raise ReportEngineError("REPORT_CANCELLED", "report task was cancelled")
+            task.html_content = generation_result["html_content"]
+            task.report_file_path = generation_result["report_filepath"]
+            task.report_file_relative_path = generation_result["report_relative_path"]
+            task.report_file_name = generation_result["report_filename"]
+            task.state_file_path = generation_result["state_filepath"]
+            task.state_file_relative_path = generation_result["state_relative_path"]
+            task.report_validated = True
+            task.manifest_path = _safe_manifest_path(task.run_id)
+            task.update_status("completed", 100)
+
+    except ReportEngineError as exc:
+        logger.error(
+            "Report generation failed code={} task_id={}", exc.code, task.task_id
+        )
+        with task_lock:
+            task.html_content = ""
+            task.report_file_path = ""
+            task.report_file_relative_path = ""
+            task.report_file_name = ""
+            task.state_file_path = ""
+            task.state_file_relative_path = ""
+            task.report_validated = False
+            task.update_status(
+                "error", task.progress, str(exc), error_code=exc.code
+            )
+        _mark_report_manifest_failed(task, query, exc.code)
+    except Exception:
+        logger.exception("Unexpected report generation failure task_id={}", task.task_id)
+        with task_lock:
+            task.html_content = ""
+            task.report_file_path = ""
+            task.report_file_relative_path = ""
+            task.report_file_name = ""
+            task.state_file_path = ""
+            task.state_file_relative_path = ""
+            task.report_validated = False
+            task.update_status(
+                "error",
+                task.progress,
+                "报告生成失败",
+                error_code="RUNTIME_FAILURE",
+            )
+        _mark_report_manifest_failed(task, query, "RUNTIME_FAILURE")
 
 
 @report_bp.route('/status', methods=['GET'])
 def get_status():
     """获取Report Engine状态"""
     try:
-        engines_status = check_engines_ready()
+        run_id = str(request.args.get("run_id") or "").strip()
+        query = str(request.args.get("query") or "").strip()
+        if not run_id:
+            return jsonify({
+                'success': True,
+                'initialized': report_agent is not None,
+                'engines_ready': False,
+                'run_status': 'run_id_required',
+                'files_found': [],
+                'missing_files': [],
+                'current_task': None,
+            })
+        if not query:
+            return jsonify({
+                'success': False,
+                'error_code': 'QUERY_REQUIRED',
+                'error': '缺少当前任务 query',
+            }), 400
+        inspection = report_coordinator.inspect_dependencies(run_id, query)
+        report_manifest = manifest_store.load(run_id, "report")
+        run_status = (
+            f"report_{report_manifest.status}"
+            if report_manifest is not None
+            else inspection.status
+        )
 
         return jsonify({
             'success': True,
             'initialized': report_agent is not None,
-            'engines_ready': engines_status['ready'],
-            'files_found': engines_status.get('files_found', []),
-            'missing_files': engines_status.get('missing_files', []),
-            'current_task': current_task.to_dict() if current_task else None
+            'engines_ready': inspection.ready,
+            'run_status': run_status,
+            'error_code': inspection.error_code,
+            'files_found': [
+                f"{engine}: {path}"
+                for engine, path in inspection.report_paths.items()
+            ],
+            'missing_files': list(inspection.pending_engines),
+            'current_task': _task_for_run(run_id),
         })
+    except RunStateError as e:
+        return jsonify({'success': False, 'error_code': e.code, 'error': str(e)}), 400
     except Exception as e:
         logger.exception(f"获取Report Engine状态失败: {str(e)}")
         return jsonify({
@@ -185,26 +471,29 @@ def generate_report():
     global current_task
 
     try:
-        # 检查是否有任务在运行
-        with task_lock:
-            if current_task and current_task.status == "running":
-                return jsonify({
-                    'success': False,
-                    'error': '已有报告生成任务在运行中',
-                    'current_task': current_task.to_dict()
-                }), 400
-
-            # 如果有已完成的任务，清理它
-            if current_task and current_task.status in ["completed", "error"]:
-                current_task = None
-
         # 获取请求参数
         data = request.get_json() or {}
-        query = data.get('query', '智能舆情分析报告')
+        run_id = str(data.get('run_id') or '').strip()
+        query = str(data.get('query') or '').strip()
         custom_template = data.get('custom_template', '')
-
-        # 清空日志文件
-        clear_report_log()
+        if not run_id:
+            return jsonify({
+                'success': False,
+                'error_code': 'RUN_ID_REQUIRED',
+                'error': '缺少当前任务 run_id',
+            }), 400
+        if not query:
+            return jsonify({
+                'success': False,
+                'error_code': 'QUERY_REQUIRED',
+                'error': '缺少当前任务 query',
+            }), 400
+        if not isinstance(custom_template, str):
+            return jsonify({
+                'success': False,
+                'error_code': 'CUSTOM_TEMPLATE_INVALID',
+                'error': '自定义模板格式无效',
+            }), 400
 
         # 检查Report Engine是否初始化
         if not report_agent:
@@ -213,42 +502,78 @@ def generate_report():
                 'error': 'Report Engine未初始化'
             }), 500
 
-        # 检查输入文件是否准备就绪
-        engines_status = check_engines_ready()
-        if not engines_status['ready']:
+        inspection = report_coordinator.inspect_dependencies(run_id, query)
+        if not inspection.ready:
             return jsonify({
                 'success': False,
-                'error': '输入文件未准备就绪',
-                'missing_files': engines_status.get('missing_files', [])
-            }), 400
-
-        # 创建新任务
-        task_id = f"report_{int(time.time())}"
-        task = ReportTask(query, task_id, custom_template)
+                'error_code': inspection.error_code or 'RUN_INCOMPLETE',
+                'error': inspection.error_message or '当前任务输入文件未准备就绪',
+                'missing_files': list(inspection.pending_engines),
+            }), 409
+        input_bundle = report_coordinator.load_inputs(run_id, query)
 
         with task_lock:
+            existing = manifest_store.load(run_id, "report")
+            if existing is not None:
+                if existing.query != query:
+                    return jsonify({
+                        'success': False,
+                        'error_code': 'REPORT_QUERY_MISMATCH',
+                        'error': '最终报告任务查询不一致',
+                    }), 409
+                if existing.status in {'running', 'completed'}:
+                    return jsonify({
+                        'success': True,
+                        'task_id': run_id,
+                        'message': '最终报告任务已存在',
+                        'task': _task_for_run(run_id),
+                    })
+                return jsonify({
+                    'success': False,
+                    'error_code': existing.error_code,
+                    'error': existing.error_message or '最终报告任务已失败',
+                    'task': _manifest_task(existing),
+                }), 409
+            if current_task and current_task.status == "running":
+                return jsonify({
+                    'success': False,
+                    'error_code': 'REPORT_ENGINE_BUSY',
+                    'error': '已有报告生成任务在运行中',
+                    'current_task': current_task.to_dict(),
+                }), 409
+            manifest_store.create_running(run_id, "report", query, total_paragraphs=1)
+            task = ReportTask(query, run_id, custom_template)
             current_task = task
+
+        clear_report_log()
 
         # 在后台线程中运行报告生成
         thread = threading.Thread(
             target=run_report_generation,
-            args=(task, query, custom_template),
+            args=(task, query, input_bundle, custom_template),
             daemon=True
         )
         thread.start()
 
         return jsonify({
             'success': True,
-            'task_id': task_id,
+            'task_id': run_id,
             'message': '报告生成已启动',
             'task': task.to_dict()
         })
 
-    except Exception as e:
-        logger.exception(f"开始生成报告失败: {str(e)}")
+    except RunStateError as exc:
         return jsonify({
             'success': False,
-            'error': str(e)
+            'error_code': exc.code,
+            'error': str(exc),
+        }), 400
+    except Exception:
+        logger.exception("Unexpected report generation request failure")
+        return jsonify({
+            'success': False,
+            'error_code': 'RUNTIME_FAILURE',
+            'error': '报告生成请求失败',
         }), 500
 
 
@@ -256,28 +581,20 @@ def generate_report():
 def get_progress(task_id: str):
     """获取报告生成进度"""
     try:
-        if not current_task or current_task.task_id != task_id:
-            # 如果任务不存在，可能是已经完成并被清理了
-            # 返回一个默认的完成状态而不是404
+        task = _task_for_run(task_id)
+        if task is None:
             return jsonify({
-                'success': True,
-                'task': {
-                    'task_id': task_id,
-                    'status': 'completed',
-                    'progress': 100,
-                    'error_message': '',
-                    'has_result': True,
-                    'report_file_ready': False,
-                    'report_file_name': '',
-                    'report_file_path': ''
-                }
-            })
+                'success': False,
+                'error_code': 'TASK_NOT_FOUND',
+                'error': '最终报告任务不存在',
+            }), 404
 
         return jsonify({
             'success': True,
-            'task': current_task.to_dict()
+            'task': task,
         })
-
+    except RunStateError as e:
+        return jsonify({'success': False, 'error_code': e.code, 'error': str(e)}), 400
     except Exception as e:
         logger.exception(f"获取报告生成进度失败: {str(e)}")
         return jsonify({
@@ -290,24 +607,26 @@ def get_progress(task_id: str):
 def get_result(task_id: str):
     """获取报告生成结果"""
     try:
-        if not current_task or current_task.task_id != task_id:
-            return jsonify({
-                'success': False,
-                'error': '任务不存在'
-            }), 404
-
-        if current_task.status != "completed":
-            return jsonify({
-                'success': False,
-                'error': '报告尚未完成',
-                'task': current_task.to_dict()
-            }), 400
+        with task_lock:
+            memory_task = (
+                current_task
+                if current_task is not None and current_task.run_id == task_id
+                else None
+            )
+            if memory_task is not None and not (
+                memory_task.status == "completed"
+                and memory_task.report_validated
+                and memory_task.html_content
+            ):
+                return _report_not_ready()
+        _, _, html_content = _load_completed_report(task_id)
 
         return Response(
-            current_task.html_content,
+            html_content,
             mimetype='text/html'
         )
-
+    except RunStateError:
+        return _report_not_ready()
     except Exception as e:
         logger.exception(f"获取报告生成结果失败: {str(e)}")
         return jsonify({
@@ -320,25 +639,27 @@ def get_result(task_id: str):
 def get_result_json(task_id: str):
     """获取报告生成结果（JSON格式）"""
     try:
-        if not current_task or current_task.task_id != task_id:
-            return jsonify({
-                'success': False,
-                'error': '任务不存在'
-            }), 404
-
-        if current_task.status != "completed":
-            return jsonify({
-                'success': False,
-                'error': '报告尚未完成',
-                'task': current_task.to_dict()
-            }), 400
+        with task_lock:
+            memory_task = (
+                current_task
+                if current_task is not None and current_task.run_id == task_id
+                else None
+            )
+            if memory_task is not None and not (
+                memory_task.status == "completed"
+                and memory_task.report_validated
+                and memory_task.html_content
+            ):
+                return _report_not_ready()
+        manifest, _, html_content = _load_completed_report(task_id)
 
         return jsonify({
             'success': True,
-            'task': current_task.to_dict(),
-            'html_content': current_task.html_content
+            'task': _manifest_task(manifest),
+            'html_content': html_content,
         })
-
+    except RunStateError:
+        return _report_not_ready()
     except Exception as e:
         logger.exception(f"获取报告生成结果失败: {str(e)}")
         return jsonify({
@@ -351,32 +672,24 @@ def get_result_json(task_id: str):
 def download_report(task_id: str):
     """下载已生成的报告HTML文件"""
     try:
-        if not current_task or current_task.task_id != task_id:
-            return jsonify({
-                'success': False,
-                'error': '任务不存在'
-            }), 404
-
-        if current_task.status != "completed" or not current_task.report_file_path:
-            return jsonify({
-                'success': False,
-                'error': '报告尚未完成或尚未保存'
-            }), 400
-
-        if not os.path.exists(current_task.report_file_path):
-            return jsonify({
-                'success': False,
-                'error': '报告文件不存在或已被删除'
-            }), 404
-
-        download_name = current_task.report_file_name or os.path.basename(current_task.report_file_path)
+        with task_lock:
+            memory_task = (
+                current_task
+                if current_task is not None and current_task.run_id == task_id
+                else None
+            )
+            if memory_task is not None and not memory_task.report_file_ready:
+                return _report_not_ready()
+        manifest, report_path, _ = _load_completed_report(task_id)
+        download_name = report_path.name
         return send_file(
-            current_task.report_file_path,
+            report_path,
             mimetype='text/html',
             as_attachment=True,
             download_name=download_name
         )
-
+    except RunStateError:
+        return _report_not_ready()
     except Exception as e:
         logger.exception(f"下载报告失败: {str(e)}")
         return jsonify({
@@ -394,9 +707,26 @@ def cancel_task(task_id: str):
         with task_lock:
             if current_task and current_task.task_id == task_id:
                 if current_task.status == "running":
-                    current_task.update_status("cancelled", 0, "用户取消任务")
-                current_task = None
-
+                    current_task.update_status(
+                        "cancelled",
+                        current_task.progress,
+                        "用户取消任务",
+                        error_code="REPORT_CANCELLED",
+                    )
+                    current_task.html_content = ""
+                    current_task.report_file_path = ""
+                    current_task.report_file_relative_path = ""
+                    current_task.report_file_name = ""
+                    current_task.report_validated = False
+                    existing = manifest_store.load(task_id, "report")
+                    if existing is not None and existing.status == "running":
+                        manifest_store.mark_failed(
+                            task_id,
+                            "report",
+                            query=existing.query,
+                            error_code="REPORT_CANCELLED",
+                            error_message="用户取消任务",
+                        )
                 return jsonify({
                     'success': True,
                     'message': '任务已取消'

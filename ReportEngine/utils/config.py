@@ -32,6 +32,8 @@ class Settings(BaseSettings):
     REPORT_ENGINE_SECTION_MAX_NETWORK_RETRIES: int = Field(2, ge=0, le=3)
     REPORT_ENGINE_TEMPLATE_SCHEMA_VERSION: Literal["1"] = Field("1")
     REPORT_ENGINE_RENDERER_VERSION: Literal["1"] = Field("1")
+    REPORT_ENGINE_READINESS_TIMEOUT_SECONDS: float = Field(7200.0, ge=60.0)
+    REPORT_ENGINE_ALLOW_PARTIAL_REPORTS: Literal[False] = Field(False)
 
     class Config:
         env_file = ".env"

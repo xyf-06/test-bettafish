@@ -1159,6 +1159,8 @@
             report: 'stopped'  // Report Engine
         };
         let customTemplate = ''; // 存储用户上传的自定义模板内容
+        let currentRunId = '';
+        let currentRunQuery = '';
         let configValues = {};
         let configDirty = false;
         let configAutoRefreshTimer = null;
@@ -1267,8 +1269,57 @@
             report: 'Report Agent - 最终报告生成'
         };
 
+        function createRunId() {
+            const timestamp = new Date().toISOString().replace(/[-:TZ.]/g, '').slice(0, 14);
+            let randomPart;
+            if (window.crypto && typeof window.crypto.randomUUID === 'function') {
+                randomPart = window.crypto.randomUUID().replace(/-/g, '').slice(0, 12);
+            } else {
+                const bytes = new Uint8Array(6);
+                window.crypto.getRandomValues(bytes);
+                randomPart = Array.from(bytes, value => value.toString(16).padStart(2, '0')).join('');
+            }
+            return `${timestamp}_${randomPart}`;
+        }
+
+        function readRunContext() {
+            const params = new URLSearchParams(window.location.search);
+            return {
+                runId: params.get('run_id') || '',
+                query: params.get('query') || ''
+            };
+        }
+
+        function persistRunContext(runId, query) {
+            const url = new URL(window.location.href);
+            url.searchParams.set('run_id', runId);
+            url.searchParams.set('query', query);
+            history.replaceState({}, '', url);
+        }
+
+        function buildEngineUrl(app, port, query, autoSearch, runId) {
+            const url = new URL(`http://${window.location.hostname}:${port}`);
+            url.searchParams.set('query', query);
+            url.searchParams.set('auto_search', autoSearch ? 'true' : 'false');
+            url.searchParams.set('run_id', runId);
+            return url.toString();
+        }
+
+        function buildReportStatusUrl(runId, query) {
+            const params = new URLSearchParams();
+            params.set('run_id', runId);
+            params.set('query', query);
+            return `/api/report/status?${params.toString()}`;
+        }
+
         // 初始化
         document.addEventListener('DOMContentLoaded', function() {
+            const initialRunContext = readRunContext();
+            currentRunId = initialRunContext.runId;
+            currentRunQuery = initialRunContext.query;
+            if (currentRunQuery) {
+                document.getElementById('searchInput').value = currentRunQuery;
+            }
             initializeSocket();
             initializeEventListeners();
             ensureSystemReadyOnLoad();
@@ -1883,6 +1934,10 @@
                 return;
             }
 
+            currentRunId = createRunId();
+            currentRunQuery = query;
+            persistRunContext(currentRunId, currentRunQuery);
+
             const button = document.getElementById('searchButton');
             button.disabled = true;
             button.innerHTML = '<span class="loading"></span> 搜索中...';
@@ -1923,7 +1978,7 @@
                     totalRunning++;
                     
                     // 构建搜索URL
-                    const searchUrl = `http://${window.location.hostname}:${ports[app]}?query=${encodeURIComponent(query)}&auto_search=true`;
+                    const searchUrl = buildEngineUrl(app, ports[app], query, true, currentRunId);
                     console.log(`向 ${app} 发送搜索请求: ${searchUrl}`);
                     
                     // 直接更新主iframe的src来传递搜索参数
@@ -2121,13 +2176,18 @@
         // 预加载所有iframe（只执行一次）
         function preloadIframes() {
             if (iframesInitialized) return;
+            const runContext = readRunContext();
+            currentRunId = runContext.runId;
+            currentRunQuery = runContext.query;
             
             const ports = { insight: 8501, media: 8502, query: 8503 };
             const content = document.getElementById('embeddedContent');
             
             for (const [app, port] of Object.entries(ports)) {
                 const iframe = document.createElement('iframe');
-                iframe.src = `http://${window.location.hostname}:${port}`;
+                iframe.src = runContext.runId && runContext.query
+                    ? buildEngineUrl(app, port, runContext.query, false, runContext.runId)
+                    : `http://${window.location.hostname}:${port}`;
                 iframe.style.width = '100%';
                 iframe.style.height = '100%';
                 iframe.style.border = 'none';
@@ -2512,33 +2572,40 @@
         let autoGenerateTriggered = false; // 防止重复触发
         
         function checkReportLockStatus() {
-            fetch('/api/report/status')
+            fetch(buildReportStatusUrl(currentRunId, currentRunQuery))
             .then(response => response.json())
             .then(data => {
                 const reportButton = document.querySelector('[data-app="report"]');
-                
-                if (data.success && data.engines_ready) {
-                    // 文件准备就绪，解锁按钮
+                const hasCurrentRun = Boolean(currentRunId && currentRunQuery);
+                const reportPageAvailable = hasCurrentRun && data.success && [
+                    'ready',
+                    'report_running',
+                    'report_completed',
+                    'report_failed'
+                ].includes(data.run_status);
+
+                if (reportPageAvailable) {
                     reportButton.classList.remove('locked');
-                    reportButton.title = 'Report Engine - 智能报告生成\n所有引擎都有新文件，可以生成报告';
-                    
-                    // 检查是否已经有报告在显示
+                    reportButton.title = 'Report Engine - 当前任务报告状态';
                     const reportPreview = document.getElementById('reportPreview');
                     const hasReport = reportPreview && reportPreview.querySelector('iframe');
-                    
-                    // 如果当前在report页面且还没有触发自动生成且没有正在进行的任务且没有已显示的报告，则自动生成报告
-                    if (currentApp === 'report' && !autoGenerateTriggered && !reportTaskId && !hasReport) {
+
+                    if (
+                        currentRunId && currentRunQuery
+                        && data.run_status === 'ready'
+                        && currentApp === 'report'
+                        && !autoGenerateTriggered
+                        && !reportTaskId
+                        && !hasReport
+                    ) {
                         autoGenerateTriggered = true;
-                        console.log('检测到锁消失且无现有报告，自动开始生成报告');
+                        console.log('当前 run_id 的三个 Engine 已完成，自动开始生成报告');
                         setTimeout(() => {
                             generateReport();
-                        }, 1000); // 延迟1秒开始生成
+                        }, 1000);
                     }
                 } else {
-                    // 文件未准备就绪，锁定按钮
                     reportButton.classList.add('locked');
-                    
-                    // 构建详细的提示信息
                     let titleInfo = '\n';
                     
                     if (data.missing_files && data.missing_files.length > 0) {
@@ -2744,7 +2811,7 @@
             const reportContent = document.getElementById('reportContent');
             
             // 检查ReportEngine状态
-            fetch('/api/report/status')
+            fetch(buildReportStatusUrl(currentRunId, currentRunQuery))
             .then(response => response.json())
             .then(data => {
                 if (data.success) {
@@ -3050,7 +3117,12 @@
                 return;
             }
 
-            const query = document.getElementById('searchInput').value.trim() || '智能舆情分析报告';
+            if (!currentRunId || !currentRunQuery) {
+                showMessage('当前页面没有有效的 run_id，无法生成最终报告', 'error');
+                return;
+            }
+
+            const query = currentRunQuery;
             
             // 重置日志计数器，因为后台会清空日志文件
             reportLogLineCount = 0;
@@ -3065,7 +3137,7 @@
             addTaskProgressStatus('正在启动报告生成任务...', 'loading');
             
             // 构建请求数据，包含自定义模板（如果有的话）
-            const requestData = { query: query };
+            const requestData = { run_id: currentRunId, query: currentRunQuery };
             if (customTemplate && customTemplate.trim()) {
                 requestData.custom_template = customTemplate;
                 console.log('使用自定义模板生成报告');
@@ -3376,7 +3448,7 @@
         // 检查报告状态（不重新加载整个界面）
         function checkReportStatus() {
             // 只更新状态信息，不重新渲染整个界面
-            fetch('/api/report/status')
+            fetch(buildReportStatusUrl(currentRunId, currentRunQuery))
             .then(response => response.json())
             .then(data => {
                 if (data.success) {
