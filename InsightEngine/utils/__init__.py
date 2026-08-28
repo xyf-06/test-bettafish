@@ -11,6 +11,17 @@ from .text_processing import (
     update_state_with_search_results,
     format_search_results_for_prompt
 )
+from .evidence_admission import (
+    EvidenceAdmissionDecision,
+    EvidenceAdmissionPolicy,
+    extract_explicit_markets,
+)
+from .evidence_completeness import (
+    CoverageDimension,
+    EvidenceCompletenessResult,
+    evaluate_evidence_completeness,
+    validated_scope_limitations,
+)
 
 __all__ = [
     "clean_json_tags",
@@ -19,4 +30,11 @@ __all__ = [
     "extract_clean_response",
     "update_state_with_search_results",
     "format_search_results_for_prompt",
+    "EvidenceAdmissionDecision",
+    "EvidenceAdmissionPolicy",
+    "extract_explicit_markets",
+    "CoverageDimension",
+    "EvidenceCompletenessResult",
+    "evaluate_evidence_completeness",
+    "validated_scope_limitations",
 ]

@@ -48,6 +48,15 @@ class DeepSearchAgent:
         
         # 状态
         self.state = State()
+        self.last_report_path: Optional[str] = None
+        self.last_state_path: Optional[str] = None
+        self.artifact_dir: Optional[str] = None
+        self.evidence_path: Optional[str] = None
+        self.claims_path: Optional[str] = None
+        self.validation_path: Optional[str] = None
+        self.quality_status: str = "legacy"
+        self.warnings: List[str] = []
+        self._progress_callback = None
         
         # 确保输出目录存在
         os.makedirs(self.config.OUTPUT_DIR, exist_ok=True)
@@ -138,7 +147,12 @@ class DeepSearchAgent:
             logger.warning(f"  ⚠️  未知的搜索工具: {tool_name}，使用默认基础搜索")
             return self.search_agency.basic_search_news(query)
     
-    def research(self, query: str, save_report: bool = True) -> str:
+    def research(
+        self,
+        query: str,
+        save_report: bool = True,
+        progress_callback=None,
+    ) -> str:
         """
         执行深度研究
         
@@ -149,6 +163,19 @@ class DeepSearchAgent:
         Returns:
             最终报告内容
         """
+        if callable(save_report) and progress_callback is None:
+            progress_callback, save_report = save_report, True
+        self.last_report_path = None
+        self.last_state_path = None
+        self.artifact_dir = None
+        self.evidence_path = None
+        self.claims_path = None
+        self.validation_path = None
+        self.quality_status = "legacy"
+        self.warnings = []
+        self._progress_callback = progress_callback
+        self._emit_progress(5, "正在初始化旧版 QueryEngine 流程...")
+
         logger.info(f"\n{'='*60}")
         logger.info(f"开始深度研究: {query}")
         logger.info(f"{'='*60}")
@@ -156,20 +183,25 @@ class DeepSearchAgent:
         try:
             # Step 1: 生成报告结构
             self._generate_report_structure(query)
+            self._emit_progress(20, "报告结构已生成")
             
             # Step 2: 处理每个段落
             self._process_paragraphs()
+            self._emit_progress(80, "搜索与段落总结已完成")
             
             # Step 3: 生成最终报告
             final_report = self._generate_final_report()
+            self._emit_progress(90, "最终报告已生成")
             
             # Step 4: 保存报告
             if save_report:
                 self._save_report(final_report)
+                self._emit_progress(98, "报告和状态已保存")
             
             logger.info(f"\n{'='*60}")
             logger.info("深度研究完成！")
             logger.info(f"{'='*60}")
+            self._emit_progress(100, "研究完成")
             
             return final_report
             
@@ -178,6 +210,20 @@ class DeepSearchAgent:
             error_traceback = traceback.format_exc()
             logger.error(f"研究过程中发生错误: {str(e)} \n错误堆栈: {error_traceback}")
             raise e
+
+    def _emit_progress(self, percent: int, message: str) -> None:
+        callback = getattr(self, "_progress_callback", None)
+        if not callable(callback):
+            return
+        try:
+            callback(percent, message)
+        except TypeError:
+            try:
+                callback(message)
+            except Exception as exc:
+                logger.warning(f"进度回调失败，研究流程继续: {exc}")
+        except Exception as exc:
+            logger.warning(f"进度回调失败，研究流程继续: {exc}")
     
     def _generate_report_structure(self, query: str):
         """生成报告结构"""
@@ -439,17 +485,29 @@ class DeepSearchAgent:
         filepath = os.path.join(self.config.OUTPUT_DIR, filename)
         
         # 保存报告
-        with open(filepath, 'w', encoding='utf-8') as f:
-            f.write(report_content)
+        with open(filepath, 'wb') as f:
+            f.write(report_content.encode('utf-8'))
         
         logger.info(f"报告已保存到: {filepath}")
         
         # 保存状态（如果配置允许）
+        state_filepath = None
         if self.config.SAVE_INTERMEDIATE_STATES:
             state_filename = f"state_{query_safe}_{timestamp}.json"
             state_filepath = os.path.join(self.config.OUTPUT_DIR, state_filename)
             self.state.save_to_file(state_filepath)
             logger.info(f"状态已保存到: {state_filepath}")
+
+        self.last_report_path = os.path.relpath(filepath, os.getcwd()).replace("\\", "/")
+        self.last_state_path = (
+            os.path.relpath(state_filepath, os.getcwd()).replace("\\", "/")
+            if state_filepath
+            else None
+        )
+        return {
+            "report_path": self.last_report_path,
+            "state_path": self.last_state_path,
+        }
     
     def get_progress_summary(self) -> Dict[str, Any]:
         """获取进度摘要"""

@@ -261,6 +261,8 @@ class TestInsightEvidenceGuard(unittest.TestCase):
         self.assertIn('"attempt": 1', retry_prompt)
         self.assertIn("缺少证据引用", retry_prompt)
         self.assertIn("用户表示关注新品口味。", retry_prompt)
+        self.assertIn("不得描述证据缺失", retry_prompt)
+        self.assertIn("因此无法量化", retry_prompt)
 
     def test_first_summary_stops_when_guard_error_fingerprint_repeats(self):
         invalid = '{"paragraph_latest_state":"用户表示关注新品口味。"}'
@@ -355,7 +357,7 @@ class TestInsightEvidenceGuard(unittest.TestCase):
 
         self.assertEqual(result, "用户表示关注苹果手机购买讨论。[S1]")
 
-    def test_first_summary_mutate_state_propagates_evidence_guard_failure(self):
+    def test_first_summary_mutate_state_degrades_after_evidence_guard_failure(self):
         node = FirstSummaryNode(FixedLLM(
             '{"paragraph_latest_state": "Only one source exists.[S1]"}'
         ))
@@ -365,8 +367,7 @@ class TestInsightEvidenceGuard(unittest.TestCase):
             paragraphs=[Paragraph(title="spread", content="analyze spread")],
         )
 
-        with self.assertRaises(EvidenceGuardError):
-            node.mutate_state({
+        node.mutate_state({
                 "title": "spread",
                 "content": "analyze spread",
                 "search_query": "digital product complaints",
@@ -379,8 +380,15 @@ class TestInsightEvidenceGuard(unittest.TestCase):
                 ],
             }, state, 0)
 
-        self.assertFalse(state.paragraphs[0].research.is_completed)
-        self.assertEqual(state.paragraphs[0].research.latest_summary, "")
+        self.assertTrue(state.paragraphs[0].research.is_completed)
+        self.assertEqual(
+            state.paragraphs[0].research.latest_summary,
+            "证据不足，未生成结论。",
+        )
+        self.assertEqual(
+            state.paragraphs[0].research.failure_code,
+            "MODEL_OUTPUT_UNGROUNDED",
+        )
 
     def test_final_formatter_rejects_empty_summary_even_when_evidence_exists(self):
         formatter = ReportFormattingNode(ExplodingLLM())
@@ -406,6 +414,8 @@ class TestInsightEvidenceGuard(unittest.TestCase):
         agent.state = State(
             query="人工智能",
             report_title="人工智能报告",
+            evidence_schema_version=1,
+            evidence_catalog_mode="legacy",
             paragraphs=[
                 Paragraph(
                     title="监管讨论",
@@ -464,6 +474,8 @@ class TestInsightEvidenceGuard(unittest.TestCase):
         agent.state = State(
             query="人工智能",
             report_title="人工智能报告",
+            evidence_schema_version=1,
+            evidence_catalog_mode="legacy",
             paragraphs=[
                 Paragraph(
                     title="监管讨论",
@@ -480,17 +492,21 @@ class TestInsightEvidenceGuard(unittest.TestCase):
 
         self.assertFalse(formatter.fallback_called)
 
-    def test_final_report_keeps_evidence_by_original_search_anchor(self):
+    def test_final_report_rejects_evidence_supported_only_by_search_anchor(self):
         agent = object.__new__(DeepSearchAgent)
         agent.report_formatting_node = ReportFormattingNode(ExplodingLLM())
         agent.state = State(
             query="上海台风",
             report_title="上海台风报告",
+            evidence_schema_version=1,
+            evidence_catalog_mode="legacy",
             paragraphs=[
                 Paragraph(
                     title="积水情况",
                     research=Research(
                         latest_summary="上海多区出现严重积水[S1]",
+                        summary_status="grounded",
+                        evidence_refs=["S1"],
                         search_history=[
                             Search(
                                 query="上海台风",
@@ -503,10 +519,8 @@ class TestInsightEvidenceGuard(unittest.TestCase):
             ],
         )
 
-        report = agent._generate_final_report()
-
-        self.assertIn("上海多区出现严重积水[S1]", report)
-        self.assertIn("原始证据", report)
+        with self.assertRaises(EvidenceGuardError):
+            agent._generate_final_report()
 
 
 if __name__ == "__main__":

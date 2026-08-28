@@ -14,6 +14,17 @@ class TopicTerms:
     all_terms: Sequence[str]
 
 
+@dataclass(frozen=True)
+class TopicFilterOutcome:
+    """Filtered results plus count-only rejection diagnostics."""
+
+    results: Sequence[Any]
+    body_topic_matches: int
+    keyword_only_hit_dropped: int
+    provenance_mismatch_dropped: int
+    off_topic_dropped: int
+
+
 _GENERIC_STOPWORDS = {
     "关于", "有关", "最新", "舆情", "话题", "分析", "数据库", "报告", "研究", "中的", "中", "的", "和",
     "相关", "内容", "趋势", "讨论", "深度", "重新", "保存", "生成", "一下", "看看",
@@ -89,14 +100,13 @@ def _normalize(text: Any) -> str:
     return re.sub(r"[^0-9a-z\u4e00-\u9fff]+", "", value)
 
 
-def _as_text(result: Any) -> str:
+def _body_text(result: Any) -> str:
     if isinstance(result, dict):
         pieces = [
             result.get("title"),
             result.get("content"),
             result.get("raw_content"),
             result.get("url"),
-            result.get("source_keyword"),
         ]
     else:
         pieces = [
@@ -105,9 +115,32 @@ def _as_text(result: Any) -> str:
             getattr(result, "content", None),
             getattr(result, "raw_content", None),
             getattr(result, "url", None),
-            getattr(result, "source_keyword", None),
         ]
     return " ".join(str(piece) for piece in pieces if piece)
+
+
+def _provenance_keyword(result: Any) -> str:
+    if isinstance(result, dict):
+        value = result.get("source_keyword")
+    else:
+        value = getattr(result, "source_keyword", None)
+    return str(value or "").strip()
+
+
+def _verified_parent_result(result: Any) -> bool:
+    if isinstance(result, dict):
+        def value(name: str, default: Any = None) -> Any:
+            return result.get(name, default)
+    else:
+        def value(name: str, default: Any = None) -> Any:
+            return getattr(result, name, default)
+    return (
+        str(value("content_type", "") or "").strip().casefold() == "comment"
+        and value("parent_subject_verified", False) is True
+        and bool(str(value("source_id", "") or "").strip())
+        and bool(str(value("parent_source_id", "") or "").strip())
+        and bool(str(value("parent_source_table", "") or "").strip())
+    )
 
 
 def _extract_query_text(query_contract_or_query: Any) -> str:
@@ -192,6 +225,73 @@ def _has_any_term(text: str, terms: Iterable[str]) -> bool:
     return False
 
 
+def _structured_subject_terms(query_contract_or_query: Any) -> Sequence[str]:
+    if isinstance(query_contract_or_query, dict):
+        topic = query_contract_or_query.get("topic")
+        aliases = query_contract_or_query.get("topic_aliases") or ()
+    elif not isinstance(query_contract_or_query, str):
+        topic = getattr(query_contract_or_query, "topic", None)
+        aliases = getattr(query_contract_or_query, "topic_aliases", ()) or ()
+    else:
+        return ()
+
+    values = []
+    seen = set()
+    for value in (topic, *aliases):
+        cleaned = str(value or "").strip()
+        key = cleaned.casefold()
+        if cleaned and key not in seen:
+            seen.add(key)
+            values.append(cleaned)
+    return tuple(values)
+
+
+def _iphone_model_number(term: str) -> str:
+    normalized = _normalize(term)
+    if normalized.startswith("苹果"):
+        normalized = normalized[len("苹果") :]
+    match = re.fullmatch(r"iphone(?P<model>[1-9]\d?)", normalized)
+    return match.group("model") if match else ""
+
+
+def _matches_subject_term(text: str, term: str) -> bool:
+    model = _iphone_model_number(term)
+    if model:
+        pattern = re.compile(
+            rf"(?<![a-z0-9])(?:苹果\s*)?i[\s-]*phone[\s-]*{model}"
+            rf"(?![0-9a-z])"
+            rf"(?![\s-]*(?:pro(?:\s*max)?|max|plus|mini|pm)\b)",
+            re.IGNORECASE,
+        )
+        return bool(pattern.search(text))
+    normalized_term = _normalize(term)
+    return bool(normalized_term and normalized_term in _normalize(text))
+
+
+def _body_matches(text: str, query_contract_or_query: Any) -> bool:
+    structured_terms = _structured_subject_terms(query_contract_or_query)
+    if structured_terms:
+        normalized_terms = {_normalize(term) for term in structured_terms}
+        if normalized_terms.intersection({"苹果手机", "苹果智能手机", "iphone"}):
+            terms = build_topic_terms(query_contract_or_query)
+            return _is_apple_phone_relevant_text(text, terms)
+        return any(
+            _matches_subject_term(text, term) for term in structured_terms
+        )
+
+    terms = build_topic_terms(query_contract_or_query)
+    if _is_apple_phone_terms(terms):
+        return _is_apple_phone_relevant_text(text, terms)
+    return not terms.strong_terms or _has_any_term(text, terms.strong_terms)
+
+
+def body_matches_subject(text: str, query_contract_or_query: Any) -> bool:
+    """Match factual body text against the topic and its strict aliases."""
+    if not str(text or "").strip():
+        return False
+    return _body_matches(str(text), query_contract_or_query)
+
+
 def _is_apple_phone_terms(terms: TopicTerms) -> bool:
     normalized_terms = {_normalize(term) for term in terms.strong_terms}
     return bool(normalized_terms & {"苹果手机", "苹果智能手机", "iphone", "iphone17", "iphone18"})
@@ -232,30 +332,81 @@ def is_topic_relevant_result(result: Any, query_contract_or_query: Any, generate
     queries are a known source of topic drift.
     """
 
-    terms = build_topic_terms(query_contract_or_query)
-    if not terms.strong_terms:
-        return True
-
-    text = _as_text(result)
+    text = _body_text(result)
     if not text.strip():
         return False
 
+    if _verified_parent_result(result):
+        return True
     if _has_any_term(text, _NEGATIVE_OFF_TOPIC_TERMS):
         return False
-    if _is_apple_phone_terms(terms):
-        return _is_apple_phone_relevant_text(text, terms)
-    if _has_any_term(text, terms.strong_terms):
-        return True
-    return False
+    return body_matches_subject(text, query_contract_or_query)
+
+
+def filter_topic_relevant_results_with_stats(
+    results: Iterable[Any],
+    query_contract_or_query: Any,
+    generated_query: str = "",
+    crawl_keywords: Sequence[str] = (),
+) -> TopicFilterOutcome:
+    """Filter results while keeping provenance separate from factual body text."""
+
+    accepted = []
+    body_matches = 0
+    keyword_only = 0
+    provenance_mismatch = 0
+    off_topic = 0
+    allowed_keywords = {
+        str(keyword).strip().casefold()
+        for keyword in crawl_keywords
+        if str(keyword or "").strip()
+    }
+
+    for result in list(results or []):
+        body = _body_text(result)
+        body_match = (
+            bool(body.strip())
+            and not _has_any_term(body, _NEGATIVE_OFF_TOPIC_TERMS)
+            and body_matches_subject(body, query_contract_or_query)
+        )
+        inherited_match = _verified_parent_result(result)
+        provenance = _provenance_keyword(result)
+        provenance_allowed = (
+            not allowed_keywords or provenance.casefold() in allowed_keywords
+        )
+        if body_match or inherited_match:
+            body_matches += int(body_match)
+            if provenance_allowed:
+                accepted.append(result)
+            else:
+                provenance_mismatch += 1
+            continue
+        if provenance and (
+            provenance.casefold() in allowed_keywords
+            or body_matches_subject(provenance, query_contract_or_query)
+        ):
+            keyword_only += 1
+        else:
+            off_topic += 1
+
+    return TopicFilterOutcome(
+        results=tuple(accepted),
+        body_topic_matches=body_matches,
+        keyword_only_hit_dropped=keyword_only,
+        provenance_mismatch_dropped=provenance_mismatch,
+        off_topic_dropped=off_topic,
+    )
 
 
 def filter_topic_relevant_results(results: Iterable[Any], query_contract_or_query: Any, generated_query: str = "") -> List[Any]:
     """Filter QueryResult-like objects/dicts before they enter search_history."""
 
-    return [
-        result for result in list(results or [])
-        if is_topic_relevant_result(result, query_contract_or_query, generated_query=generated_query)
-    ]
+    outcome = filter_topic_relevant_results_with_stats(
+        results,
+        query_contract_or_query,
+        generated_query=generated_query,
+    )
+    return list(outcome.results)
 
 
 def filter_topic_relevant_sources(sources: Iterable[Any], query_contract_or_query: Any) -> List[Any]:

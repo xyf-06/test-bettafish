@@ -146,3 +146,29 @@ def test_realtime_comment_keeps_body_without_manufacturing_title():
     assert comment.title == ""
     assert comment.content == "包装好看，甜度偏高"
     assert comment.title_or_content == "包装好看，甜度偏高"
+
+
+def test_search_history_roundtrip_retains_verified_parent_binding():
+    research = Research()
+    research.add_search_results(
+        "iPhone17 反馈",
+        [{
+            "title": "",
+            "content": "信号差",
+            "url": "https://weibo.test/parent-1",
+            "platform": "weibo",
+            "source_table": "weibo_note_comment",
+            "content_type": "comment",
+            "source_id": "comment-1",
+            "parent_source_id": "parent-1",
+            "parent_source_table": "weibo_note",
+            "parent_subject_verified": True,
+        }],
+    )
+
+    restored = Research.from_dict(research.to_dict())
+    item = restored.search_history[0]
+
+    assert item.parent_source_id == "parent-1"
+    assert item.parent_source_table == "weibo_note"
+    assert item.parent_subject_verified is True

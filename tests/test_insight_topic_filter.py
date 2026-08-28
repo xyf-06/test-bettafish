@@ -2,6 +2,7 @@ import unittest
 
 from InsightEngine.nodes.formatting_node import ReportFormattingNode
 from InsightEngine.tools.search import QueryResult
+from InsightEngine.utils import topic_filter
 from InsightEngine.utils.topic_filter import filter_topic_relevant_results
 
 
@@ -11,6 +12,103 @@ class ExplodingLLM:
 
 
 class TestInsightTopicFilter(unittest.TestCase):
+    def test_verified_parent_comment_survives_prefilter_without_subject_text(self):
+        comment = QueryResult(
+            platform="weibo",
+            content_type="comment",
+            title_or_content="信号差",
+            content="信号差",
+            source_keyword="iPhone17",
+            source_table="weibo_note_comment",
+            source_id="comment-1",
+            parent_source_id="post-1",
+            parent_source_table="weibo_note",
+            parent_subject_verified=True,
+        )
+        contract = {
+            "topic": "iPhone17",
+            "topic_aliases": ["iPhone 17", "iPhone-17"],
+            "original_query": "分析iPhone17的大众反馈情况",
+        }
+
+        outcome = topic_filter.filter_topic_relevant_results_with_stats(
+            [comment], contract, crawl_keywords=("iPhone17",)
+        )
+
+        self.assertEqual(outcome.results, (comment,))
+        self.assertEqual(outcome.body_topic_matches, 0)
+        self.assertEqual(outcome.keyword_only_hit_dropped, 0)
+
+    def test_source_keyword_alone_is_reported_and_rejected(self):
+        contract = {
+            "topic": "iPhone17",
+            "topic_aliases": ["iPhone 17", "iPhone-17", "苹果iPhone17"],
+            "original_query": "分析iPhone17的大众反馈情况",
+        }
+        keyword_only = QueryResult(
+            platform="weibo",
+            content_type="note",
+            title_or_content="爵士乐收藏",
+            content="适合学习的背景音乐",
+            source_keyword="iPhone17",
+        )
+
+        outcome = topic_filter.filter_topic_relevant_results_with_stats(
+            [keyword_only], contract, crawl_keywords=("iPhone17",)
+        )
+
+        self.assertEqual(outcome.results, ())
+        self.assertEqual(outcome.body_topic_matches, 0)
+        self.assertEqual(outcome.keyword_only_hit_dropped, 1)
+
+    def test_body_alias_requires_current_crawl_provenance_in_realtime_mode(self):
+        contract = {
+            "topic": "iPhone17",
+            "topic_aliases": ["iPhone 17", "iPhone-17"],
+            "original_query": "分析iPhone17用户评价",
+        }
+        accepted = QueryResult(
+            platform="weibo",
+            content_type="note",
+            title_or_content="iPhone-17 信号实测",
+            content="iPhone-17 信号实测",
+            source_keyword="iPhone17 反馈",
+        )
+        stale = QueryResult(
+            platform="weibo",
+            content_type="note",
+            title_or_content="iPhone 17 续航实测",
+            content="iPhone 17 续航实测",
+            source_keyword="旧任务关键词",
+        )
+
+        outcome = topic_filter.filter_topic_relevant_results_with_stats(
+            [accepted, stale], contract, crawl_keywords=("iPhone17 反馈",)
+        )
+
+        self.assertEqual(outcome.results, (accepted,))
+        self.assertEqual(outcome.body_topic_matches, 2)
+        self.assertEqual(outcome.provenance_mismatch_dropped, 1)
+
+    def test_structured_iphone_model_matching_rejects_other_model_variants(self):
+        contract = {
+            "topic": "iPhone17",
+            "topic_aliases": ["iPhone 17", "iPhone-17", "苹果 iPhone 17"],
+            "original_query": "分析iPhone17的大众反馈情况",
+        }
+        results = [
+            QueryResult("wb", "note", "iPhone17 信号体验"),
+            QueryResult("wb", "note", "iPhone 17 续航体验"),
+            QueryResult("wb", "note", "iPhone-17 价格评价"),
+            QueryResult("wb", "note", "iPhone170 配件"),
+            QueryResult("wb", "note", "iPhone18 体验"),
+            QueryResult("wb", "note", "iPhone17 Pro 体验"),
+        ]
+
+        filtered = filter_topic_relevant_results(results, contract)
+
+        self.assertEqual(filtered, results[:3])
+
     def test_filters_off_topic_evidence_for_iphone_topic(self):
         results = [
             QueryResult(platform="weibo", content_type="note", title_or_content="iPhone17 Pro Max 换机讨论，苹果手机续航和价格争议"),

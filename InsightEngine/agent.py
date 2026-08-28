@@ -20,15 +20,30 @@ from .nodes import (
     ReflectionSummaryNode,
     ReportFormattingNode
 )
-from .state import State
+from .state import DEGRADED_SUMMARY, State
 from .tools import MediaCrawlerDB, DBResponse, keyword_optimizer, multilingual_sentiment_analyzer
 from .utils.config import settings, Settings
-from .utils import format_search_results_for_prompt
+from .utils import (
+    EvidenceAdmissionPolicy,
+    evaluate_evidence_completeness,
+    format_search_results_for_prompt,
+)
 from .utils.evidence_guard import EvidenceGuardError
+from .utils.research_errors import (
+    AllParagraphsInsufficientError,
+    CatalogIntegrityError,
+    EvidenceInsufficientError,
+    ModelOutputUngroundedError,
+    ResearchError,
+    RuntimeResearchError,
+)
 from .utils.mindspider_prefetch import RealtimePrefetchError, build_config_from_settings, run_mindspider_prefetch
 from .utils.query_contract import QueryContract
 from .utils.query_planner import build_anchored_query_plan
-from .utils.topic_filter import filter_topic_relevant_results
+from .utils.topic_filter import (
+    filter_topic_relevant_results,
+    filter_topic_relevant_results_with_stats,
+)
 
 
 class DeepSearchAgent:
@@ -57,7 +72,7 @@ class DeepSearchAgent:
         self._initialize_nodes()
         
         # 状态
-        self.state = State()
+        self.state = self._new_state()
         self.query_contract: Optional[QueryContract] = None
         self._closed = False
         self.last_report_path: Optional[str] = None
@@ -85,6 +100,21 @@ class DeepSearchAgent:
         self.first_summary_node = FirstSummaryNode(self.llm_client)
         self.reflection_summary_node = ReflectionSummaryNode(self.llm_client)
         self.report_formatting_node = ReportFormattingNode(self.llm_client)
+
+    def _new_state(self, **kwargs) -> State:
+        mode = str(
+            getattr(self.config, "INSIGHT_EVIDENCE_CATALOG_MODE", "global")
+            or "global"
+        ).strip().lower()
+        if mode == "legacy":
+            return State(
+                evidence_schema_version=1,
+                evidence_catalog_mode="legacy",
+                **kwargs,
+            )
+        if mode != "global":
+            raise ValueError("INSIGHT_EVIDENCE_CATALOG_MODE must be global or legacy")
+        return State(**kwargs)
 
     def _emit_progress(
         self,
@@ -177,36 +207,73 @@ class DeepSearchAgent:
             "original_query": contract.original_query,
         }
 
-    def _filter_search_response_by_topic(self, response: DBResponse, topic_contract: Any, generated_query: str) -> DBResponse:
-        """Keep only evidence matching the original user topic before downstream use."""
+    def _filter_search_response_by_topic(
+        self,
+        response: DBResponse,
+        topic_contract: Any,
+        generated_query: str,
+    ) -> DBResponse:
+        """Keep only body-grounded evidence from the active crawl."""
         if not response or not getattr(response, "results", None):
             return response
 
         if isinstance(topic_contract, str):
             topic_anchor_for_log = topic_contract
-            filter_contract = {"topic": topic_contract, "topic_aliases": (), "original_query": topic_contract}
+            filter_contract = {
+                "topic": topic_contract,
+                "topic_aliases": (),
+                "original_query": topic_contract,
+            }
         else:
             filter_contract = topic_contract
-            topic_anchor_for_log = topic_contract.get("topic", "") if isinstance(topic_contract, dict) else getattr(topic_contract, "topic", "")
+            topic_anchor_for_log = (
+                topic_contract.get("topic", "")
+                if isinstance(topic_contract, dict)
+                else getattr(topic_contract, "topic", "")
+            )
 
         original_count = len(response.results)
-        filtered_results = filter_topic_relevant_results(
+        parameters = getattr(response, "parameters", None)
+        realtime = response.tool_name == "search_topic_realtime"
+        crawl_keywords = (
+            tuple(parameters.get("crawl_keywords", ()) or ())
+            if realtime and parameters is not None
+            else ()
+        )
+        outcome = filter_topic_relevant_results_with_stats(
             response.results,
             filter_contract,
             generated_query=generated_query,
+            crawl_keywords=crawl_keywords,
         )
-        response.results = filtered_results
-        response.results_count = len(filtered_results)
-        if getattr(response, "parameters", None) is not None:
-            response.parameters["topic_anchor"] = topic_anchor_for_log
+        response.results = list(outcome.results)
+        response.results_count = len(response.results)
+        if parameters is not None:
+            parameters["topic_anchor"] = topic_anchor_for_log
             if isinstance(filter_contract, dict):
-                response.parameters["topic_aliases"] = list(filter_contract.get("topic_aliases", ()))
-                response.parameters["facets"] = list(filter_contract.get("facets", ()))
-            response.parameters["topic_filtered_count"] = original_count - len(filtered_results)
-        if original_count != len(filtered_results):
+                parameters["topic_aliases"] = list(
+                    filter_contract.get("topic_aliases", ())
+                )
+                parameters["facets"] = list(filter_contract.get("facets", ()))
+            parameters["topic_filtered_count"] = original_count - len(
+                response.results
+            )
+            parameters.setdefault(
+                "body_topic_matches", outcome.body_topic_matches
+            )
+            parameters["keyword_only_hit_dropped"] = int(
+                parameters.get("keyword_only_hit_dropped", 0) or 0
+            ) + outcome.keyword_only_hit_dropped
+            parameters["provenance_mismatch_dropped"] = int(
+                parameters.get("provenance_mismatch_dropped", 0) or 0
+            ) + outcome.provenance_mismatch_dropped
+        if original_count != len(response.results):
             logger.warning(
-                f"  Topic filter: dropped {original_count - len(filtered_results)} "
-                f"off-topic search results for anchor '{topic_anchor_for_log}'"
+                "Topic filter counts: dropped={} keyword_only_hit_dropped={} "
+                "provenance_mismatch_dropped={}",
+                original_count - len(response.results),
+                outcome.keyword_only_hit_dropped,
+                outcome.provenance_mismatch_dropped,
             )
         return response
 
@@ -278,6 +345,7 @@ class DeepSearchAgent:
             }
             response = self.search_agency.search_topic_realtime(
                 topic=topic_anchor,
+                topic_aliases=topic_aliases,
                 limit_per_table=limit_per_table,
                 **realtime_kwargs,
             )
@@ -471,8 +539,27 @@ class DeepSearchAgent:
         unique_results = []
         
         for result in results:
-            # 使用URL或内容作为去重标识
-            identifier = result.url if result.url else result.title_or_content[:100]
+            evidence_ids = tuple(getattr(result, "evidence_ids", ()) or ())
+            evidence_id = getattr(result, "evidence_id", "") or (
+                evidence_ids[0] if evidence_ids else ""
+            )
+            source_id = str(getattr(result, "source_id", "") or "").strip()
+            if evidence_id:
+                identifier = ("evidence_id", str(evidence_id))
+            elif source_id:
+                identifier = (
+                    "source",
+                    str(getattr(result, "platform", "") or ""),
+                    str(getattr(result, "source_table", "") or ""),
+                    str(getattr(result, "content_type", "") or ""),
+                    source_id,
+                )
+            elif str(getattr(result, "content_type", "") or "") == "comment":
+                identifier = ("comment_content", result.title_or_content[:100])
+            elif result.url:
+                identifier = ("url", result.url)
+            else:
+                identifier = ("content", result.title_or_content[:100])
             if identifier not in seen:
                 seen.add(identifier)
                 unique_results.append(result)
@@ -494,9 +581,169 @@ class DeepSearchAgent:
             "source_table": result.source_table,
             "source_keyword": result.source_keyword or search_query,
             "content_type": result.content_type,
+            "source_id": getattr(result, "source_id", "") or "",
+            "evidence_id": getattr(result, "evidence_id", "") or "",
+            "evidence_ids": list(getattr(result, "evidence_ids", ()) or ()),
+            "parent_source_id": getattr(result, "parent_source_id", "") or "",
+            "parent_source_table": (
+                getattr(result, "parent_source_table", "") or ""
+            ),
+            "parent_subject_verified": (
+                getattr(result, "parent_subject_verified", False) is True
+            ),
             "author": result.author_nickname,
             "engagement": result.engagement,
         }
+
+    def _register_evidence_results(
+        self,
+        paragraph_index: int,
+        search_query: str,
+        search_results: List[Dict[str, Any]],
+        *,
+        enforce_admission: bool = True,
+    ) -> List[Dict[str, Any]]:
+        """Admit and register evidence before it mutates paragraph state."""
+        paragraph = self.state.paragraphs[paragraph_index]
+        rows = list(search_results or [])
+        if self.state.evidence_catalog_mode == "legacy":
+            paragraph.research.add_search_results(search_query, rows)
+            return rows
+
+        contract = self._query_contract()
+        policy = EvidenceAdmissionPolicy(contract)
+        admission_rejected_subject = 0
+        admission_rejected_facet = 0
+        history_before = len(paragraph.research.search_history)
+        accepted = []
+        for raw in rows:
+            decision = policy.evaluate(raw)
+            if enforce_admission:
+                if not decision.accepted:
+                    admission_rejected_subject += int(
+                        "SUBJECT_MISSING" in decision.reason_codes
+                    )
+                    admission_rejected_facet += int(
+                        "FACET_MISSING" in decision.reason_codes
+                    )
+                    continue
+            labeled = dict(raw)
+            labeled["matched_facets"] = list(decision.matched_facets)
+            registration = self.state.evidence_catalog.register(labeled)
+            entry = next(
+                item
+                for item in self.state.evidence_catalog.entries
+                if item.evidence_key == registration.evidence_key
+            )
+            enriched = dict(labeled)
+            enriched.update(
+                {
+                    "source_id": entry.source_id,
+                    "evidence_key": entry.evidence_key,
+                    "citation_id": entry.citation_id,
+                    "evidence_ids": list(entry.evidence_ids),
+                    "matched_facets": list(entry.matched_facets),
+                }
+            )
+            paragraph.research.add_evidence_ref(entry.evidence_key)
+            paragraph.research.add_search_results(search_query, [enriched])
+            accepted.append(enriched)
+        self.state.evidence_ids = list(self.state.evidence_catalog.evidence_ids)
+        accepted_search_history = (
+            len(paragraph.research.search_history) - history_before
+        )
+        logger.info(
+            "证据准入计数: paragraph={} admission_rejected_subject={} "
+            "admission_rejected_facet={} accepted_search_history={}",
+            paragraph_index,
+            admission_rejected_subject,
+            admission_rejected_facet,
+            accepted_search_history,
+        )
+        return accepted
+
+    def _ensure_paragraph_evidence_completeness(self, paragraph_index: int):
+        """Evaluate coverage, run one bounded targeted retrieval, then fail closed."""
+        if self.state.evidence_catalog_mode != "global":
+            return None
+
+        paragraph = self.state.paragraphs[paragraph_index]
+        contract = self._query_contract()
+
+        def evaluate():
+            return evaluate_evidence_completeness(
+                [item.to_dict() for item in paragraph.research.search_history],
+                contract=contract,
+                section_title=paragraph.title,
+                section_content=paragraph.content,
+                section_kind=paragraph.section_kind,
+                required_dimensions=paragraph.required_dimensions,
+                optional_dimensions=paragraph.optional_dimensions,
+            )
+
+        completeness = evaluate()
+        attempts_used = 0
+        if completeness.targeted_query_facets:
+            attempts_used = 1
+            targeted_results = self._retrieve_completeness_evidence(
+                paragraph_index,
+                completeness,
+            )
+            self._register_evidence_results(
+                paragraph_index,
+                " ".join((contract.topic, *completeness.targeted_query_facets)),
+                targeted_results,
+            )
+            completeness = evaluate()
+
+        if completeness.missing_mandatory_dimensions:
+            paragraph.research.evidence_completeness = completeness.as_prompt_payload()
+            raise EvidenceInsufficientError(
+                "段落必需证据覆盖不足: {}".format(
+                    ",".join(completeness.missing_mandatory_dimensions)
+                ),
+                attempts_used=attempts_used,
+                reason_codes=completeness.reason_codes,
+            )
+        paragraph.research.evidence_completeness = completeness.as_prompt_payload()
+        return completeness
+
+    def _retrieve_completeness_evidence(self, paragraph_index: int, completeness):
+        """Execute one deterministic query for the evaluator's missing facets."""
+        contract = self._query_contract()
+        targeted_query = " ".join((contract.topic, *completeness.targeted_query_facets))
+        search_kwargs = {
+            "topic_anchor": contract.topic,
+            "topic_aliases": tuple(contract.topic_aliases),
+            "facets": tuple(completeness.targeted_query_facets),
+        }
+        realtime_context = self._realtime_query_context()
+        if realtime_context:
+            search_tool = "search_topic_realtime"
+            search_kwargs.update(realtime_context)
+        else:
+            date_range = dict(contract.date_range)
+            start_date = date_range.get("start_date") or date_range.get("start")
+            end_date = date_range.get("end_date") or date_range.get("end")
+            if start_date and end_date:
+                search_tool = "search_topic_by_date"
+                search_kwargs.update({"start_date": start_date, "end_date": end_date})
+            else:
+                search_tool = "search_topic_globally"
+
+        response = self.execute_search_tool(search_tool, targeted_query, **search_kwargs)
+        if not response or not response.results:
+            return []
+        max_results = len(response.results)
+        if self.config.MAX_SEARCH_RESULTS_FOR_LLM > 0:
+            max_results = min(max_results, self.config.MAX_SEARCH_RESULTS_FOR_LLM)
+        return [
+            self._search_result_to_evidence(result, targeted_query)
+            for result in self._select_platform_balanced_results(
+                response.results,
+                max_results,
+            )
+        ]
     
     def _perform_sentiment_analysis(self, results: List) -> Optional[Dict[str, Any]]:
         """
@@ -619,7 +866,7 @@ class DeepSearchAgent:
             raise ValueError("query must match query_contract.original_query")
         contract = query_contract or QueryContract.from_query(query)
         self.query_contract = contract
-        self.state = State(query=contract.original_query)
+        self.state = self._new_state(query=contract.original_query)
         return contract
 
     def research(
@@ -678,8 +925,29 @@ class DeepSearchAgent:
             return final_report
             
         except Exception as e:
-            logger.exception(f"研究过程中发生错误: {str(e)}")
-            raise e
+            classified_error = e if isinstance(e, ResearchError) else RuntimeResearchError(
+                str(e),
+                failure_stage="research_runtime",
+            )
+            error_code = classified_error.error_code
+            failure_stage = classified_error.failure_stage
+            severity = "critical" if error_code in {"CATALOG_INTEGRITY", "POLICY_INVALID"} else "error"
+            failure_logger = logger.bind(
+                event="research_task_failed",
+                error_code=error_code,
+                severity=severity,
+                failure_stage=failure_stage,
+                task_action="fail_task",
+                job_id=getattr(self.state, "job_id", ""),
+                crawl_id=getattr(self.state, "crawl_id", ""),
+            )
+            if severity == "critical":
+                failure_logger.exception(f"研究过程中发生致命错误: {str(classified_error)}")
+            else:
+                failure_logger.exception(f"研究过程中发生错误: {str(classified_error)}")
+            if classified_error is e:
+                raise
+            raise classified_error from e
 
     def research_from_crawl_evidence(
         self,
@@ -715,8 +983,7 @@ class DeepSearchAgent:
 
         evidence_ids = []
         search_history = []
-        summary_lines = []
-        for index, record in enumerate(records, 1):
+        for record in records:
             if (
                 str(record.get("crawl_id") or "") != str(crawl_id)
                 or str(record.get("contract_id") or "") != contract.contract_id
@@ -751,25 +1018,48 @@ class DeepSearchAgent:
                     "platform": str(record.get("platform") or ""),
                     "source_table": str(record.get("source_table") or ""),
                     "content_type": str(record.get("content_type") or "content"),
+                    "source_id": source_id,
+                    "evidence_id": evidence_id,
+                    "evidence_ids": [evidence_id],
+                    "parent_source_id": str(
+                        record.get("parent_source_id") or ""
+                    ),
+                    "parent_source_table": str(
+                        record.get("parent_source_table") or ""
+                    ),
+                    "parent_subject_verified": (
+                        record.get("parent_subject_verified") is True
+                    ),
                     "score": record.get("relevance_score"),
                 }
             )
             evidence_ids.append(evidence_id)
-            summary_lines.append(f"{content}[S{index}]")
 
         self.query_contract = contract
-        self.state = State(
+        state_kwargs = dict(
             query=contract.original_query,
             report_title=f"{contract.topic}结构化实时舆情证据报告",
             job_id=str(job_id),
             crawl_id=str(crawl_id),
             contract_id=contract.contract_id,
-            evidence_ids=evidence_ids,
         )
+        if getattr(self.config, "INSIGHT_EVIDENCE_CATALOG_MODE", "global") == "legacy":
+            state_kwargs["evidence_ids"] = evidence_ids
+        self.state = self._new_state(**state_kwargs)
         paragraph_index = self.state.add_paragraph("本次抓取证据", contract.topic)
         paragraph = self.state.paragraphs[paragraph_index]
-        paragraph.research.add_search_results(contract.topic, search_history)
+        accepted_history = self._register_evidence_results(
+            paragraph_index,
+            contract.topic,
+            search_history,
+            enforce_admission=False,
+        )
+        summary_lines = [
+            f"{item['content']}[{item.get('citation_id') or f'S{index}'}]"
+            for index, item in enumerate(accepted_history, 1)
+        ]
         paragraph.research.latest_summary = "\n".join(summary_lines)
+        paragraph.research.summary_status = "grounded"
         paragraph.research.mark_completed()
         final_report = self._generate_final_report()
         if save_report:
@@ -919,7 +1209,10 @@ class DeepSearchAgent:
             message = f"实时采集证据边界无效，禁止生成或保存报告：{exc}"
             logger.warning(message)
             self._emit_progress(89, "invalid_realtime_evidence_context", phase="failed")
-            raise EvidenceGuardError(message) from exc
+            raise CatalogIntegrityError(
+                message,
+                failure_stage="realtime_evidence_boundary",
+            ) from exc
 
         search_history_count = sum(
             len(getattr(paragraph.research, "search_history", []) or [])
@@ -950,14 +1243,19 @@ class DeepSearchAgent:
         )
         logger.warning(message)
         self._emit_progress(89, "no_search_history_evidence", phase="failed")
-        raise EvidenceGuardError(message)
+        raise AllParagraphsInsufficientError(message)
     
     def _generate_report_structure(self, query: str):
         """生成报告结构"""
         logger.info(f"\n[步骤 1] 生成报告结构...")
         
         # 创建报告结构节点
-        report_structure_node = ReportStructureNode(self.llm_client, query)
+        report_structure_node = ReportStructureNode(
+            self.llm_client,
+            query,
+            query_contract=self._query_contract(),
+            max_paragraphs=max(1, int(self.config.MAX_PARAGRAPHS)),
+        )
         
         # 生成结构并更新状态
         self.state = report_structure_node.mutate_state(state=self.state)
@@ -975,16 +1273,26 @@ class DeepSearchAgent:
             logger.info(f"\n[步骤 2.{i+1}] 处理段落: {self.state.paragraphs[i].title}")
             logger.info("-" * 50)
             
-            # 初始搜索和总结
-            self._initial_search_and_summary(i)
-            
-            # 反思循环
-            self._reflection_loop(i)
+            try:
+                # 初始搜索和总结
+                self._initial_search_and_summary(i)
+
+                # 证据不足段落已经写入固定降级文本，不再调用反思 LLM。
+                if self.state.paragraphs[i].research.summary_status != "evidence_insufficient":
+                    self._reflection_loop(i)
+            except (EvidenceInsufficientError, ModelOutputUngroundedError) as error:
+                self._degrade_paragraph(i, error)
+                logger.warning(
+                    "段落处理降级后继续后续段落: paragraph={} code={}",
+                    i,
+                    error.error_code,
+                )
             
             summary = self.state.paragraphs[i].research.latest_summary
             if not isinstance(summary, str) or not summary.strip():
-                raise EvidenceGuardError(
-                    f"段落 {i} 摘要为空，研究任务不能标记为完成"
+                raise CatalogIntegrityError(
+                    f"段落 {i} 摘要为空，研究任务不能标记为完成",
+                    failure_stage="paragraph_orchestration",
                 )
 
             # 标记段落完成
@@ -992,6 +1300,21 @@ class DeepSearchAgent:
             
             progress = (i + 1) / total_paragraphs * 100
             logger.info(f"段落处理完成 ({progress:.1f}%)")
+
+    def _degrade_paragraph(self, paragraph_index: int, error) -> None:
+        """Store only the fixed fallback for a paragraph-level degradable error."""
+        paragraph = self.state.paragraphs[paragraph_index]
+        research = paragraph.research
+        research.latest_summary = DEGRADED_SUMMARY
+        research.summary_status = "evidence_insufficient"
+        research.evidence_refs = []
+        research.failure_code = error.error_code
+        research.failure_stage = error.failure_stage
+        research.task_action = error.task_action
+        research.attempts_used = error.attempts_used
+        research.reason_codes = list(error.reason_codes)
+        research.is_completed = True
+        self.state.update_timestamp()
     
     def _initial_search_and_summary(self, paragraph_index: int):
         """执行初始搜索和总结"""
@@ -1009,7 +1332,9 @@ class DeepSearchAgent:
             "topic_aliases": list(contract.topic_aliases),
             "facets": list(contract.facets),
             "title": paragraph.title,
-            "content": paragraph.content
+            "content": paragraph.content,
+            "section_kind": paragraph.section_kind,
+            "research_questions": list(paragraph.research_questions),
         }
         
         # 生成搜索查询和工具选择
@@ -1108,6 +1433,19 @@ class DeepSearchAgent:
                     self._search_result_to_evidence(result, search_query)
                 )
         
+        search_results = self._register_evidence_results(
+            paragraph_index, search_query, search_results
+        )
+
+        completeness = None
+        if self.state.evidence_catalog_mode == "global":
+            completeness = self._ensure_paragraph_evidence_completeness(
+                paragraph_index
+            )
+            search_results = [
+                item.to_dict() for item in paragraph.research.search_history
+            ]
+
         if search_results:
             _message = f"  - 找到 {len(search_results)} 个搜索结果"
             for j, result in enumerate(search_results, 1):
@@ -1117,15 +1455,20 @@ class DeepSearchAgent:
         else:
             logger.info("  - 未找到搜索结果")
         
-        # 更新状态中的搜索历史
-        paragraph.research.add_search_results(search_query, search_results)
-        
         # 生成初始总结
         logger.info("  - 生成初始总结...")
         self._emit_progress(
             self._paragraph_progress(paragraph_index, 0.45),
             f"paragraph_{paragraph_index + 1}_initial_summary"
         )
+        if self.state.evidence_catalog_mode == "global":
+            paragraph_pack = self.state.evidence_catalog.resolve(
+                paragraph.research.evidence_refs
+            )
+            prompt_evidence_sources = paragraph_pack.as_prompt_sources()
+        else:
+            paragraph_pack = None
+            prompt_evidence_sources = search_results
         summary_input = {
             "title": paragraph.title,
             "content": paragraph.content,
@@ -1133,7 +1476,17 @@ class DeepSearchAgent:
             "search_results": format_search_results_for_prompt(
                 search_results, self.config.MAX_CONTENT_LENGTH
             ),
-            "evidence_sources": search_results
+            "evidence_sources": prompt_evidence_sources,
+            "readiness_sources": search_results,
+            "_evidence_pack": paragraph_pack,
+            "topic": contract.topic,
+            "facets": list(contract.facets),
+            "section_kind": paragraph.section_kind,
+            "required_dimensions": list(paragraph.required_dimensions),
+            "optional_dimensions": list(paragraph.optional_dimensions),
+            "evidence_completeness": (
+                completeness.as_prompt_payload() if completeness else None
+            ),
         }
         
         # 更新状态
@@ -1171,6 +1524,8 @@ class DeepSearchAgent:
                 "facets": list(contract.facets),
                 "title": paragraph.title,
                 "content": paragraph.content,
+                "section_kind": paragraph.section_kind,
+                "research_questions": list(paragraph.research_questions),
                 "paragraph_latest_state": paragraph.research.latest_summary
             }
             
@@ -1270,6 +1625,10 @@ class DeepSearchAgent:
                         self._search_result_to_evidence(result, search_query)
                     )
             
+            search_results = self._register_evidence_results(
+                paragraph_index, search_query, search_results
+            )
+
             if search_results:
                 _message = f"    找到 {len(search_results)} 个反思搜索结果"
                 for j, result in enumerate(search_results, 1):
@@ -1279,10 +1638,17 @@ class DeepSearchAgent:
             else:
                 logger.info("    未找到反思搜索结果")
             
-            # 更新搜索历史
-            paragraph.research.add_search_results(search_query, search_results)
-            
             # 生成反思总结
+            if self.state.evidence_catalog_mode == "global":
+                paragraph_pack = self.state.evidence_catalog.resolve(
+                    paragraph.research.evidence_refs
+                )
+                prompt_evidence_sources = paragraph_pack.as_prompt_sources()
+            else:
+                paragraph_pack = None
+                prompt_evidence_sources = [
+                    search.to_dict() for search in paragraph.research.search_history
+                ]
             reflection_summary_input = {
                 "title": paragraph.title,
                 "content": paragraph.content,
@@ -1291,7 +1657,15 @@ class DeepSearchAgent:
                     search_results, self.config.MAX_CONTENT_LENGTH
                 ),
                 "paragraph_latest_state": paragraph.research.latest_summary,
-                "evidence_sources": [search.to_dict() for search in paragraph.research.search_history]
+                "evidence_sources": prompt_evidence_sources,
+                "_evidence_pack": paragraph_pack,
+                "facets": list(self._topic_facets()),
+                "section_kind": paragraph.section_kind,
+                "required_dimensions": list(paragraph.required_dimensions),
+                "optional_dimensions": list(paragraph.optional_dimensions),
+                "evidence_completeness": dict(
+                    paragraph.research.evidence_completeness
+                ),
             }
             
             # 更新状态
@@ -1314,13 +1688,28 @@ class DeepSearchAgent:
         for paragraph in self.state.paragraphs:
             content = paragraph.research.latest_summary
             if not isinstance(content, str) or not content.strip():
-                raise EvidenceGuardError(
-                    f"段落 {paragraph.title or '(未命名)'} 摘要为空，禁止生成最终报告"
+                raise CatalogIntegrityError(
+                    f"段落 {paragraph.title or '(未命名)'} 摘要为空，禁止生成最终报告",
+                    failure_stage="final_evidence_audit",
                 )
             
             report_data.append({
                 "title": paragraph.title,
+                "section_id": paragraph.section_id,
+                "section_kind": paragraph.section_kind,
+                "required_dimensions": list(paragraph.required_dimensions),
+                "optional_dimensions": list(paragraph.optional_dimensions),
                 "paragraph_latest_state": content,
+                "summary_status": paragraph.research.summary_status or "grounded",
+                "evidence_refs": list(paragraph.research.evidence_refs),
+                "failure_code": paragraph.research.failure_code,
+                "failure_stage": paragraph.research.failure_stage,
+                "task_action": paragraph.research.task_action,
+                "attempts_used": paragraph.research.attempts_used,
+                "reason_codes": list(paragraph.research.reason_codes),
+                "evidence_completeness": dict(
+                    paragraph.research.evidence_completeness
+                ),
                 "evidence_sources": [search.to_dict() for search in paragraph.research.search_history],
                 "topic_anchor": self._topic_anchor(),
                 "topic_aliases": list(self._topic_aliases()),
@@ -1330,11 +1719,24 @@ class DeepSearchAgent:
         
         # 格式化报告
         try:
-            final_report = self.report_formatting_node.run(report_data)
+            if self.state.evidence_catalog_mode == "global":
+                final_report = self.report_formatting_node.run(
+                    report_data,
+                    evidence_catalog=self.state.evidence_catalog,
+                    evidence_catalog_mode="global",
+                )
+            else:
+                final_report = self.report_formatting_node.run(report_data)
         except EvidenceGuardError:
             logger.exception("最终报告存在未绑定 search_history 原始证据的内容，已禁止写入")
             raise
         except Exception as e:
+            if self.state.evidence_catalog_mode == "global":
+                logger.exception(f"global 报告格式化失败，禁止绕过证据目录: {str(e)}")
+                raise CatalogIntegrityError(
+                    "global 报告格式化失败，禁止使用未校验备用输出",
+                    failure_stage="final_evidence_audit",
+                ) from e
             logger.exception(f"报告格式化失败，使用备用方法: {str(e)}")
             final_report = self.report_formatting_node.format_report_manually(
                 report_data, self.state.report_title
@@ -1358,8 +1760,8 @@ class DeepSearchAgent:
         filepath = os.path.join(self.config.OUTPUT_DIR, filename)
         
         # 保存报告
-        with open(filepath, 'w', encoding='utf-8') as f:
-            f.write(report_content)
+        with open(filepath, 'wb') as f:
+            f.write(report_content.encode('utf-8'))
 
         self.last_report_path = os.path.relpath(filepath, os.getcwd()).replace("\\", "/")
          
@@ -1367,11 +1769,21 @@ class DeepSearchAgent:
         self._emit_progress(98, "report_saved", phase="finalizing", report_path=self.last_report_path)
         
         # 保存状态（如果配置允许）
+        state_filepath = None
         if self.config.SAVE_INTERMEDIATE_STATES:
             state_filename = f"state_{query_safe}_{timestamp}.json"
             state_filepath = os.path.join(self.config.OUTPUT_DIR, state_filename)
             self.state.save_to_file(state_filepath)
             logger.info(f"状态已保存到: {state_filepath}")
+
+        return {
+            "report_path": self.last_report_path,
+            "state_path": (
+                os.path.relpath(state_filepath, os.getcwd()).replace("\\", "/")
+                if state_filepath
+                else None
+            ),
+        }
 
     def close(self):
         """Best-effort cleanup so the hosting process can exit promptly."""

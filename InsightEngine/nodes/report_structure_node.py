@@ -1,222 +1,209 @@
-"""
-报告结构生成节点
-负责根据查询生成报告的整体结构
-"""
+"""Capability-aware Insight report structure generation."""
+
+from __future__ import annotations
 
 import json
-from typing import Dict, Any, List
-from json.decoder import JSONDecodeError
+from typing import Any, Dict, List, Optional
+
 from loguru import logger
 
 from .base_node import StateMutationNode
-from ..state.state import State
 from ..prompts import SYSTEM_PROMPT_REPORT_STRUCTURE
+from ..section_plan import InsightSectionSpec, select_sections
+from ..state.state import State
 from ..utils.config import settings
-from ..utils.text_processing import (
-    remove_reasoning_from_output,
-    clean_json_tags,
-    extract_clean_response,
-    fix_incomplete_json
+from ..utils.query_contract import QueryContract
+from ..utils.text_processing import clean_json_tags, remove_reasoning_from_output
+
+
+_PROHIBITED_DECORATION_TERMS = (
+    "官方",
+    "官方产品",
+    "完整配置",
+    "官方配置",
+    "官方发布日期",
+    "发布日期",
+    "发布",
+    "发布时间",
+    "推出",
+    "首发时间",
+    "首发日期",
+    "首发",
+    "官方价格",
+    "售价",
+    "定价",
+    "上市市场",
+    "上市地区",
+    "上市时间",
+    "产品参数",
+    "产品配置",
+    "规格参数",
+    "权威新闻事实",
+    "事实核查",
+    "价格",
+    "价位",
+    "多少钱",
+    "日期",
+    "开卖",
+    "发售",
+    "上线",
+    "上市",
+    "配置",
+    "参数",
+    "规格",
+    "市场",
+    "地区",
 )
+_ALLOWED_DECORATION_TERMS = {
+    "public_feedback": ("反馈", "评价", "口碑", "体验", "优点", "不足", "回购", "推荐", "满意"),
+    "qualitative_sentiment": ("态度", "情感", "情绪", "正面", "负面", "中性", "好评", "差评"),
+    "heat_trend": ("热度", "声量", "讨论", "互动", "趋势", "时间", "变化"),
+    "platform_comparison": ("平台", "渠道", "差异", "对比", "微博", "抖音", "知乎", "小红书", "哔哩哔哩"),
+    "controversy": ("争议", "分歧", "观点", "质疑", "支持", "反对", "不同"),
+}
 
 
 class ReportStructureNode(StateMutationNode):
-    """生成报告结构的节点"""
-    
-    def __init__(self, llm_client, query: str):
-        """
-        初始化报告结构节点
-        
-        Args:
-            llm_client: LLM客户端
-            query: 用户查询
-        """
+    """Decorate a deterministic Insight section plan without changing its scope."""
+
+    def __init__(
+        self,
+        llm_client,
+        query: str,
+        *,
+        query_contract: Optional[QueryContract] = None,
+        max_paragraphs: Optional[int] = None,
+    ) -> None:
         super().__init__(llm_client, "ReportStructureNode")
         self.query = query
-    
-    def validate_input(self, input_data: Any) -> bool:
-        """验证输入数据"""
-        return isinstance(self.query, str) and len(self.query.strip()) > 0
-    
-    def run(self, input_data: Any = None, **kwargs) -> List[Dict[str, str]]:
-        """
-        调用LLM生成报告结构
-        
-        Args:
-            input_data: 输入数据（这里不使用，使用初始化时的query）
-            **kwargs: 额外参数
-            
-        Returns:
-            报告结构列表
-        """
-        try:
-            logger.info(f"正在为查询生成报告结构: {self.query}")
-            
-            # 调用LLM（流式，安全拼接UTF-8）
-            response = self.llm_client.stream_invoke_to_string(SYSTEM_PROMPT_REPORT_STRUCTURE, self.query)
-            
-            # 处理响应
-            processed_response = self.process_output(response)
-            
-            logger.info(f"成功生成 {len(processed_response)} 个段落结构")
-            return processed_response
-            
-        except Exception as e:
-            logger.exception(f"生成报告结构失败: {str(e)}")
-            logger.warning("报告结构生成失败，回退到默认结构继续执行")
-            return self._generate_default_structure()
-    
-    def process_output(self, output: str) -> List[Dict[str, str]]:
-        """
-        处理LLM输出，提取报告结构
-        
-        Args:
-            output: LLM原始输出
-            
-        Returns:
-            处理后的报告结构列表
-        """
-        try:
-            # 清理响应文本
-            cleaned_output = remove_reasoning_from_output(output)
-            cleaned_output = clean_json_tags(cleaned_output)
-            
-            # 记录清理后的输出用于调试
-            logger.info(f"清理后的输出: {cleaned_output}")
-            
-            # 解析JSON
-            try:
-                report_structure = json.loads(cleaned_output)
-                logger.info("JSON解析成功")
-            except JSONDecodeError as e:
-                logger.error(f"JSON解析失败: {str(e)}")
-                # 使用更强大的提取方法
-                report_structure = extract_clean_response(cleaned_output)
-                if "error" in report_structure:
-                    logger.error("JSON解析失败，尝试修复...")
-                    # 尝试修复JSON
-                    fixed_json = fix_incomplete_json(cleaned_output)
-                    if fixed_json:
-                        try:
-                            report_structure = json.loads(fixed_json)
-                            logger.info("JSON修复成功")
-                        except JSONDecodeError:
-                            logger.error("JSON修复失败")
-                            # 返回默认结构
-                            return self._generate_default_structure()
-                    else:
-                        logger.error("无法修复JSON，使用默认结构")
-                        return self._generate_default_structure()
-            
-            # 验证结构
-            if not isinstance(report_structure, list):
-                logger.info("报告结构不是列表，尝试转换...")
-                if isinstance(report_structure, dict):
-                    # 如果是单个对象，包装成列表
-                    report_structure = [report_structure]
-                else:
-                    logger.exception("报告结构格式无效，使用默认结构")
-                    return self._generate_default_structure()
-            
-            # 验证每个段落
-            validated_structure = []
-            for i, paragraph in enumerate(report_structure):
-                if not isinstance(paragraph, dict):
-                    logger.warning(f"段落 {i+1} 不是字典格式，跳过")
-                    continue
-                
-                title = paragraph.get("title", f"段落 {i+1}")
-                content = paragraph.get("content", "")
-                
-                if not title or not content:
-                    logger.warning(f"段落 {i+1} 缺少标题或内容，跳过")
-                    continue
-                
-                validated_structure.append({
-                    "title": title,
-                    "content": content
-                })
-            
-            if not validated_structure:
-                logger.warning("没有有效的段落结构，使用默认结构")
-                return self._generate_default_structure()
-            
-            logger.info(f"成功验证 {len(validated_structure)} 个段落结构")
-            return validated_structure
-            
-        except Exception as e:
-            logger.exception(f"处理输出失败: {str(e)}")
-            return self._generate_default_structure()
-    
-    def _generate_default_structure(self) -> List[Dict[str, str]]:
-        """
-        生成默认的报告结构
-        
-        Returns:
-            默认的报告结构列表
-        """
-        logger.info("生成默认报告结构")
-        return [
-            {
-                "title": "研究概述",
-                "content": "对查询主题进行总体概述和分析"
-            },
-            {
-                "title": "深度分析",
-                "content": "深入分析查询主题的各个方面"
-            }
-        ]
-    
-    def mutate_state(self, input_data: Any = None, state: State = None, **kwargs) -> State:
-        """
-        将报告结构写入状态
-        
-        Args:
-            input_data: 输入数据
-            state: 当前状态，如果为None则创建新状态
-            **kwargs: 额外参数
-            
-        Returns:
-            更新后的状态
-        """
-        if state is None:
-            state = State()
-        
-        try:
-            # 生成报告结构
-            report_structure = self.run(input_data, **kwargs)
+        self.query_contract = query_contract or QueryContract.from_query(query)
+        limit = (
+            max(1, int(max_paragraphs))
+            if max_paragraphs is not None
+            else max(1, int(settings.MAX_PARAGRAPHS))
+        )
+        self.section_plan = select_sections(self.query_contract, limit)
 
-            max_paragraphs = max(1, int(settings.MAX_PARAGRAPHS))
-            if len(report_structure) > max_paragraphs:
-                logger.info(f"报告结构段落数 {len(report_structure)} 超出上限，裁剪为 {max_paragraphs}")
-                report_structure = report_structure[:max_paragraphs]
-             
-            # 设置查询和报告标题
-            state.query = self.query
-            if not state.report_title:
-                state.report_title = f"关于'{self.query}'的深度研究报告"
-            
-            # 添加段落到状态
-            for paragraph_data in report_structure:
-                state.add_paragraph(
-                    title=paragraph_data["title"],
-                    content=paragraph_data["content"]
-                )
-            
-            logger.info(f"已将 {len(report_structure)} 个段落添加到状态中")
-            return state
-            
-        except Exception as e:
-            logger.exception(f"状态更新失败: {str(e)}")
-            logger.warning("报告结构写入状态失败，回退到默认结构")
-            fallback_structure = self._generate_default_structure()[: max(1, int(settings.MAX_PARAGRAPHS))]
-            state.query = self.query
-            if not state.report_title:
-                state.report_title = f"关于'{self.query}'的深度研究报告"
-            if not state.paragraphs:
-                for paragraph_data in fallback_structure:
-                    state.add_paragraph(
-                        title=paragraph_data["title"],
-                        content=paragraph_data["content"]
-                    )
-            return state
+    def validate_input(self, input_data: Any) -> bool:
+        return bool(isinstance(self.query, str) and self.query.strip() and self.section_plan)
+
+    def run(self, input_data: Any = None, **kwargs) -> List[Dict[str, Any]]:
+        if not self.validate_input(input_data):
+            raise ValueError("Insight report structure requires a query and section plan")
+        payload = {
+            "original_query": self.query_contract.original_query,
+            "topic": self.query_contract.topic,
+            "facets": list(self.query_contract.facets),
+            "authorized_sections": [item.to_dict() for item in self.section_plan],
+        }
+        try:
+            response = self.llm_client.stream_invoke_to_string(
+                SYSTEM_PROMPT_REPORT_STRUCTURE,
+                json.dumps(payload, ensure_ascii=False, separators=(",", ":")),
+            )
+            return self.process_output(response)
+        except Exception as exc:
+            logger.warning("Insight 大纲润色失败，使用确定性章节计划: {}", exc)
+            return self._generate_default_structure()
+
+    def process_output(self, output: str) -> List[Dict[str, Any]]:
+        try:
+            cleaned = clean_json_tags(remove_reasoning_from_output(str(output or "")))
+            decorations = json.loads(cleaned)
+        except (TypeError, ValueError, json.JSONDecodeError):
+            return self._generate_default_structure()
+        if not isinstance(decorations, list):
+            return self._generate_default_structure()
+
+        by_id: Dict[str, Dict[str, Any]] = {}
+        duplicate_ids = set()
+        allowed_ids = {item.section_id for item in self.section_plan}
+        for value in decorations:
+            if not isinstance(value, dict):
+                continue
+            section_id = str(value.get("section_id") or "").strip()
+            if section_id not in allowed_ids:
+                continue
+            if section_id in by_id:
+                duplicate_ids.add(section_id)
+                continue
+            raw_title = value.get("title")
+            questions = value.get("research_questions")
+            if (
+                not isinstance(raw_title, str)
+                or not raw_title.strip()
+                or not isinstance(questions, list)
+                or not questions
+                or not all(isinstance(item, str) and item.strip() for item in questions)
+            ):
+                continue
+            title = raw_title.strip()
+            cleaned_questions = tuple(item.strip() for item in questions[:3])
+            decoration_text = " ".join((title, *cleaned_questions))
+            if any(term in decoration_text for term in _PROHIBITED_DECORATION_TERMS):
+                continue
+            spec = next(item for item in self.section_plan if item.section_id == section_id)
+            allowed_terms = _ALLOWED_DECORATION_TERMS[spec.section_kind]
+            if not any(term in title for term in allowed_terms) or any(
+                not any(term in question for term in allowed_terms)
+                for question in cleaned_questions
+            ):
+                continue
+            by_id[section_id] = {
+                "title": title,
+                "research_questions": cleaned_questions,
+            }
+        return [
+            self._section_payload(
+                item,
+                None if item.section_id in duplicate_ids else by_id.get(item.section_id),
+            )
+            for item in self.section_plan
+        ]
+
+    def _section_payload(
+        self,
+        spec: InsightSectionSpec,
+        decoration: Optional[Dict[str, Any]] = None,
+    ) -> Dict[str, Any]:
+        title = decoration["title"] if decoration else spec.title
+        questions = (
+            decoration["research_questions"] if decoration else spec.research_questions
+        )
+        return {
+            "section_id": spec.section_id,
+            "section_kind": spec.section_kind,
+            "priority": spec.priority,
+            "title": title,
+            "content": "\n".join(f"- {question}" for question in questions),
+            "research_questions": tuple(questions),
+            "required_dimensions": spec.required_dimensions,
+            "optional_dimensions": spec.optional_dimensions,
+        }
+
+    def _generate_default_structure(self) -> List[Dict[str, Any]]:
+        return [self._section_payload(item) for item in self.section_plan]
+
+    def mutate_state(
+        self,
+        input_data: Any = None,
+        state: Optional[State] = None,
+        **kwargs,
+    ) -> State:
+        state = state or State()
+        structure = self.run(input_data, **kwargs)
+        state.query = self.query
+        if not state.report_title:
+            state.report_title = f"关于'{self.query}'的舆情证据报告"
+        for item in structure:
+            state.add_paragraph(
+                title=item["title"],
+                content=item["content"],
+                section_id=item["section_id"],
+                section_kind=item["section_kind"],
+                priority=item["priority"],
+                required_dimensions=tuple(item["required_dimensions"]),
+                optional_dimensions=tuple(item["optional_dimensions"]),
+                research_questions=tuple(item["research_questions"]),
+            )
+        return state

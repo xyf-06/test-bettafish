@@ -106,15 +106,16 @@ class ReportStructureNode(StateMutationNode):
                         logger.error("无法修复JSON，使用默认结构")
                         return self._generate_default_structure()
             
-            # 验证结构
-            if not isinstance(report_structure, list):
-                logger.info("报告结构不是列表，尝试转换...")
-                if isinstance(report_structure, dict):
-                    # 如果是单个对象，包装成列表
-                    report_structure = [report_structure]
+            # 验证结构。正式契约使用 {"sections": [...]}，同时兼容旧版数组
+            # 和旧版单章节对象，避免已存在的调用方立即失效。
+            if isinstance(report_structure, dict):
+                if "sections" in report_structure:
+                    report_structure = report_structure["sections"]
                 else:
-                    logger.error("报告结构格式无效，使用默认结构")
-                    return self._generate_default_structure()
+                    report_structure = [report_structure]
+            if not isinstance(report_structure, list):
+                logger.error("报告结构格式无效，使用默认结构")
+                return self._generate_default_structure()
             
             # 验证每个段落
             validated_structure = []

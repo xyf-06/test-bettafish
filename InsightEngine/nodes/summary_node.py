@@ -11,7 +11,7 @@ from json.decoder import JSONDecodeError
 from loguru import logger
 
 from .base_node import StateMutationNode
-from ..state.state import State
+from ..state.state import DEGRADED_SUMMARY, State
 from ..prompts import SYSTEM_PROMPT_FIRST_SUMMARY, SYSTEM_PROMPT_REFLECTION_SUMMARY
 from ..utils.text_processing import (
     remove_reasoning_from_output,
@@ -21,11 +21,19 @@ from ..utils.text_processing import (
     format_search_results_for_prompt
 )
 from ..utils.evidence_guard import (
+    EvidencePack,
     EvidenceGuardError,
     build_evidence_pack,
     build_prompt_evidence_sources,
     enforce_grounded_text,
+    extract_citation_ids,
     validate_evidence_pack,
+)
+from ..utils.evidence_readiness import evaluate_evidence_readiness
+from ..utils.research_errors import (
+    CatalogIntegrityError,
+    EvidenceInsufficientError,
+    ModelOutputUngroundedError,
 )
 
 # 导入论坛读取工具
@@ -115,7 +123,29 @@ class FirstSummaryNode(StateMutationNode):
                 data = json.loads(input_data)
             else:
                 data = input_data.copy() if isinstance(input_data, dict) else input_data
-            evidence_pack = build_evidence_pack(data.get("evidence_sources") or [])
+            provided_evidence_pack = data.pop("_evidence_pack", None)
+            if provided_evidence_pack is not None and not isinstance(
+                provided_evidence_pack, EvidencePack
+            ):
+                raise CatalogIntegrityError("_evidence_pack 类型无效")
+            raw_evidence_sources = data.get("evidence_sources") or []
+            readiness_sources = data.pop("readiness_sources", None) or raw_evidence_sources
+            readiness = evaluate_evidence_readiness(
+                readiness_sources,
+                requested_facets=data.get("facets") or (),
+                evidence_completeness=data.get("evidence_completeness"),
+                section_kind=data.get("section_kind") or "legacy",
+                required_dimensions=data.get("required_dimensions") or (),
+            )
+            data["evidence_readiness"] = readiness.as_prompt_payload()
+            if readiness.readiness_level == "insufficient":
+                raise EvidenceInsufficientError(
+                    "段落前置证据不足: " + ",".join(readiness.reason_codes),
+                    reason_codes=readiness.reason_codes,
+                )
+            evidence_pack = provided_evidence_pack or build_evidence_pack(
+                raw_evidence_sources
+            )
             validate_evidence_pack(evidence_pack)
             data["evidence_sources"] = build_prompt_evidence_sources(evidence_pack)
             data["grounding_requirements"] = [
@@ -123,6 +153,10 @@ class FirstSummaryNode(StateMutationNode):
                 "每一条结论句必须在句末标注存在的证据编号，例如 [S1] 或 [S1][S2]。",
                 "所有数字、比例、日期、数量必须逐字出现在所引用证据中。",
                 "删除没有证据支持的判断，不得机械补写引用。",
+                "只允许 evidence_readiness.allowed_claim_types 中的结论类型。",
+                "evidence_completeness 中未覆盖或部分覆盖的维度禁止生成结论；范围限制由程序追加，不得自行改写。",
+                "不得描述证据缺失，禁止输出‘现有证据未提供’、‘未检索到’、‘没有数据显示’或‘因此无法量化’。",
+                "无法被原始证据支持的内容必须直接删除，不得通过补写引用将其保留。",
             ]
             
             # 读取最新的HOST发言（如果可用）
@@ -157,6 +191,8 @@ class FirstSummaryNode(StateMutationNode):
                             "只修正最近候选中的证据校验错误。",
                             "删除无证据结论，或绑定真正支持结论且确实存在的 Sx。",
                             "不要机械补写引用，不要使用 evidence_sources 之外的信息。",
+                            "不得描述证据缺失，禁止输出‘现有证据未提供’、‘未检索到’、‘没有数据显示’或‘因此无法量化’。",
+                            "无法支持的内容必须直接删除。",
                         ],
                     }
 
@@ -177,11 +213,11 @@ class FirstSummaryNode(StateMutationNode):
 
                 try:
                     if not candidate.strip():
-                        raise EvidenceGuardError("首次总结为空，禁止写入段落")
+                        raise ModelOutputUngroundedError("首次总结为空，禁止写入段落")
                     grounded = enforce_grounded_text(candidate, evidence_pack)
                     logger.info("成功生成首次段落总结")
                     return grounded
-                except EvidenceGuardError as guard_error:
+                except ModelOutputUngroundedError as guard_error:
                     fingerprint = _guard_error_fingerprint(guard_error)
                     error_summary = _bounded_feedback(
                         str(guard_error), FIRST_SUMMARY_MAX_ERROR_CHARS
@@ -195,12 +231,18 @@ class FirstSummaryNode(StateMutationNode):
                         previous_fingerprint == fingerprint
                         or generation_index == total_attempts - 1
                     ):
-                        raise
+                        raise ModelOutputUngroundedError(
+                            str(guard_error),
+                            attempts_used=generation_index + 1,
+                        ) from guard_error
                     previous_candidate = candidate
                     previous_error = guard_error
                     previous_fingerprint = fingerprint
 
-            raise previous_error or EvidenceGuardError("首次总结未通过证据校验")
+            raise ModelOutputUngroundedError(
+                str(previous_error or "首次总结未通过证据校验"),
+                attempts_used=total_attempts,
+            ) from previous_error
             
         except Exception as e:
             logger.exception(f"生成首次总结失败: {str(e)}")
@@ -276,7 +318,16 @@ class FirstSummaryNode(StateMutationNode):
             
             # 更新状态
             if 0 <= paragraph_index < len(state.paragraphs):
-                state.paragraphs[paragraph_index].research.latest_summary = summary
+                research = state.paragraphs[paragraph_index].research
+                research.latest_summary = summary
+                research.summary_status = "grounded"
+                research.failure_code = ""
+                research.failure_stage = ""
+                research.task_action = ""
+                research.attempts_used = 0
+                research.reason_codes = []
+                if state.evidence_catalog_mode == "legacy":
+                    research.evidence_refs = extract_citation_ids(summary)
                 logger.info(f"已更新段落 {paragraph_index} 的首次总结")
             else:
                 raise ValueError(f"段落索引 {paragraph_index} 超出范围")
@@ -284,6 +335,27 @@ class FirstSummaryNode(StateMutationNode):
             state.update_timestamp()
             return state
             
+        except (EvidenceInsufficientError, ModelOutputUngroundedError) as e:
+            if 0 <= paragraph_index < len(state.paragraphs):
+                research = state.paragraphs[paragraph_index].research
+                research.latest_summary = DEGRADED_SUMMARY
+                research.summary_status = "evidence_insufficient"
+                research.evidence_refs = []
+                research.failure_code = e.error_code
+                research.failure_stage = e.failure_stage
+                research.task_action = e.task_action
+                research.attempts_used = e.attempts_used
+                research.reason_codes = list(e.reason_codes)
+                research.is_completed = True
+                state.update_timestamp()
+                logger.warning(
+                    "段落降级: paragraph={} code={} message={}",
+                    paragraph_index,
+                    e.error_code,
+                    _bounded_feedback(str(e), FIRST_SUMMARY_MAX_ERROR_CHARS),
+                )
+                return state
+            raise
         except Exception as e:
             logger.exception(f"??????: {str(e)}")
             raise e
@@ -334,15 +406,24 @@ class ReflectionSummaryNode(StateMutationNode):
                 data = json.loads(input_data)
             else:
                 data = input_data.copy() if isinstance(input_data, dict) else input_data
-            evidence_pack = build_evidence_pack(data.get("evidence_sources") or [])
+            provided_evidence_pack = data.pop("_evidence_pack", None)
+            if provided_evidence_pack is not None and not isinstance(
+                provided_evidence_pack, EvidencePack
+            ):
+                raise CatalogIntegrityError("_evidence_pack 类型无效")
+            evidence_pack = provided_evidence_pack or build_evidence_pack(
+                data.get("evidence_sources") or []
+            )
             if not evidence_pack.sources:
-                raise EvidenceGuardError("没有 search_history 原始证据，禁止生成反思总结")
+                raise CatalogIntegrityError("没有 search_history 原始证据，禁止生成反思总结")
             data["evidence_sources"] = evidence_pack.as_prompt_sources()
             data["grounding_requirements"] = [
                 "只能使用 evidence_sources 中的原始 title/content/url 作为事实来源。",
                 "每一条新增或保留的结论句必须在句末标注证据编号，例如 [S1] 或 [S1][S2]。",
                 "所有数字、比例、日期、数量必须逐字出现在所引用证据的原始 title/content/url 中。",
                 "没有证据支持的判断、数字、案例、趋势、平台统计一律删除，不要改写成貌似确定的结论。",
+                "evidence_completeness 中未覆盖或部分覆盖的维度禁止新增结论；范围限制由程序追加，不得自行改写。",
+                "不得描述证据缺失，禁止输出‘现有证据未提供’、‘未检索到’、‘没有数据显示’或‘因此无法量化’。",
             ]
             
             # 读取最新的HOST发言（如果可用）
@@ -373,22 +454,22 @@ class ReflectionSummaryNode(StateMutationNode):
             processed_response = self.process_output(response)
             try:
                 processed_response = enforce_grounded_text(processed_response, evidence_pack)
-            except EvidenceGuardError as guard_error:
+            except ModelOutputUngroundedError as guard_error:
                 logger.warning(f"反思总结未通过 evidence guard，回退到上一版段落: {str(guard_error)}")
                 fallback_response = data.get("paragraph_latest_state", "")
                 try:
                     fallback_response = enforce_grounded_text(fallback_response, evidence_pack)
                     if not fallback_response.strip():
-                        raise EvidenceGuardError("反思总结及其回退内容均为空")
+                        raise ModelOutputUngroundedError("反思总结及其回退内容均为空")
                     return fallback_response
-                except EvidenceGuardError as fallback_error:
-                    raise EvidenceGuardError(
+                except ModelOutputUngroundedError as fallback_error:
+                    raise ModelOutputUngroundedError(
                         "反思总结未通过证据校验，且上一版总结不可用"
                     ) from fallback_error
             
             logger.info("成功生成反思总结")
             if not processed_response.strip():
-                raise EvidenceGuardError("反思总结为空，禁止写入段落")
+                raise ModelOutputUngroundedError("反思总结为空，禁止写入段落")
             return processed_response
             
         except Exception as e:
@@ -466,8 +547,17 @@ class ReflectionSummaryNode(StateMutationNode):
             
             # 更新状态
             if 0 <= paragraph_index < len(state.paragraphs):
-                state.paragraphs[paragraph_index].research.latest_summary = updated_summary
-                state.paragraphs[paragraph_index].research.increment_reflection()
+                research = state.paragraphs[paragraph_index].research
+                research.latest_summary = updated_summary
+                research.summary_status = "grounded"
+                research.failure_code = ""
+                research.failure_stage = ""
+                research.task_action = ""
+                research.attempts_used = 0
+                research.reason_codes = []
+                if state.evidence_catalog_mode == "legacy":
+                    research.evidence_refs = extract_citation_ids(updated_summary)
+                research.increment_reflection()
                 logger.info(f"已更新段落 {paragraph_index} 的反思总结")
             else:
                 raise ValueError(f"段落索引 {paragraph_index} 超出范围")

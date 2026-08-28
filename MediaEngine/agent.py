@@ -400,17 +400,27 @@ class DeepSearchAgent:
         filepath = os.path.join(self.config.OUTPUT_DIR, filename)
         
         # 保存报告
-        with open(filepath, 'w', encoding='utf-8') as f:
-            f.write(report_content)
+        with open(filepath, 'wb') as f:
+            f.write(report_content.encode('utf-8'))
         
         logger.info(f"报告已保存到: {filepath}")
         
         # 保存状态（如果配置允许）
+        state_filepath = None
         if self.config.SAVE_INTERMEDIATE_STATES:
             state_filename = f"state_{query_safe}_{timestamp}.json"
             state_filepath = os.path.join(self.config.OUTPUT_DIR, state_filename)
             self.state.save_to_file(state_filepath)
             logger.info(f"状态已保存到: {state_filepath}")
+
+        return {
+            "report_path": os.path.relpath(filepath, os.getcwd()).replace("\\", "/"),
+            "state_path": (
+                os.path.relpath(state_filepath, os.getcwd()).replace("\\", "/")
+                if state_filepath
+                else None
+            ),
+        }
     
     def get_progress_summary(self) -> Dict[str, Any]:
         """获取进度摘要"""

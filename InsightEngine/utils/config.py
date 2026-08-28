@@ -5,7 +5,7 @@ Handles environment variables and config file parameters.
 
 import os
 from dataclasses import dataclass
-from typing import Optional
+from typing import Literal, Optional
 from pydantic_settings import BaseSettings, SettingsConfigDict
 from pydantic import Field
 from loguru import logger
@@ -53,5 +53,8 @@ class Settings(BaseSettings):
     REALTIME_MINDS_TIMEOUT_SEC: int = Field(900, description="MindSpider实时爬取超时时间")
     REALTIME_MINDS_MAX_KEYWORDS: int = Field(10, description="MindSpider实时爬取关键词上限")
     REALTIME_MINDS_ALLOW_INTERACTIVE_LOGIN: bool = Field(True, description="cookie缺失时是否允许MindSpider打开可见浏览器交互登录")
+    INSIGHT_EVIDENCE_CATALOG_MODE: Literal["global", "legacy"] = Field(
+        "global", description="报告级证据目录模式"
+    )
 
 settings = Settings()

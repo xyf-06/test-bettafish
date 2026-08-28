@@ -128,7 +128,15 @@ class BroadTopicExtraction:
             }
             
             if not keywords:
-                logger.warning("警告: 没有提取到有效关键词")
+                error = "没有提取到有效关键词，未保存空话题结果"
+                logger.warning(f"警告: {error}")
+                extraction_result['database_save'] = {
+                    'success': False,
+                    'skipped': True
+                }
+                extraction_result['error'] = error
+                extraction_result['end_time'] = datetime.now().isoformat()
+                return extraction_result
             
             # 步骤3: 保存到数据库
             logger.info("【步骤3】保存分析结果到数据库...")

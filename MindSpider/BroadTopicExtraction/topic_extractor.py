@@ -66,8 +66,13 @@ class TopicExtractor:
             )
             
             # 解析返回结果
-            result_text = response.choices[0].message.content
+            result_text = self._extract_response_text(response)
+            if not result_text:
+                raise ValueError("模型接口没有返回可解析的文本内容")
+
             keywords, summary = self._parse_analysis_result(result_text)
+            if not keywords:
+                raise ValueError("模型返回中没有有效关键词")
             
             print(f"成功提取 {len(keywords)} 个关键词并生成新闻总结")
             return keywords[:max_keywords], summary
@@ -78,6 +83,34 @@ class TopicExtractor:
             fallback_keywords = self._extract_simple_keywords(news_list)
             fallback_summary = f"今日共收集到 {len(news_list)} 条热点新闻，涵盖多个平台的热门话题。"
             return fallback_keywords[:max_keywords], fallback_summary
+
+    def _extract_response_text(self, response) -> str:
+        """从 Chat Completions 响应中提取可解析文本。"""
+        try:
+            message = response.choices[0].message
+            content = getattr(message, "content", None)
+        except (AttributeError, IndexError, TypeError):
+            return ""
+
+        if isinstance(content, str):
+            return content.strip()
+
+        if isinstance(content, list):
+            text_parts = []
+            for part in content:
+                if isinstance(part, str):
+                    text_parts.append(part)
+                elif isinstance(part, dict):
+                    text = part.get("text")
+                    if isinstance(text, str):
+                        text_parts.append(text)
+                else:
+                    text = getattr(part, "text", None)
+                    if isinstance(text, str):
+                        text_parts.append(text)
+            return "\n".join(text_parts).strip()
+
+        return ""
     
     def _build_news_summary(self, news_list: List[Dict]) -> str:
         """构建新闻摘要文本"""

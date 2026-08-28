@@ -57,10 +57,22 @@ def test_invalid_run_ids_are_rejected(tmp_path, run_id):
 
 def test_each_engine_has_an_independent_manifest_path(tmp_path):
     store = make_store(tmp_path)
-    paths = {store.manifest_path(RUN_ID, engine) for engine in ("query", "media", "insight")}
-    assert len(paths) == 3
-    assert {path.name for path in paths} == {"query.json", "media.json", "insight.json"}
+    paths = {
+        store.manifest_path(RUN_ID, engine)
+        for engine in ("query", "media", "insight", "report")
+    }
+    assert len(paths) == 4
+    assert {path.name for path in paths} == {
+        "query.json", "media.json", "insight.json", "report.json"
+    }
     assert all(path.parent.name == RUN_ID for path in paths)
+
+
+def test_manifest_store_rejects_unknown_engine_name(tmp_path):
+    with pytest.raises(RunStateError) as captured:
+        make_store(tmp_path).manifest_path(RUN_ID, "unknown")
+
+    assert captured.value.code == "RUN_MANIFEST_INVALID"
 
 
 def test_manifest_round_trip_is_strict_and_atomic(tmp_path):
@@ -217,3 +229,38 @@ def test_run_scoped_keys_and_action_decisions():
     )
     assert decide_run_action({}, running, "query", RUN_ID, QUERY, True) == "status"
     assert decide_run_action({}, completed, "query", RUN_ID, QUERY, False) == "recover"
+
+
+def test_one_run_id_restores_all_three_real_engine_states(tmp_path):
+    from InsightEngine.state import State as InsightState
+    from MediaEngine.state import State as MediaState
+    from QueryEngine.state import State as QueryState
+
+    store = make_store(tmp_path)
+    for engine, state_class in (
+        ("query", QueryState),
+        ("media", MediaState),
+        ("insight", InsightState),
+    ):
+        output = tmp_path / f"{engine}_engine_streamlit_reports"
+        output.mkdir()
+        report = output / "report.md"
+        state_path = output / "state.json"
+        content = f"# {engine}\n\n同一任务精确恢复。\n"
+        report.write_bytes(content.encode("utf-8"))
+        state = state_class(query=QUERY, final_report=content)
+        state.mark_completed()
+        state.save_to_file(str(state_path))
+        store.create_running(RUN_ID, engine, QUERY)
+        store.mark_completed(
+            RUN_ID, engine, query=QUERY,
+            report_path=report, state_path=state_path,
+        )
+
+        restored = store.restore_completed(
+            RUN_ID, engine, query=QUERY, output_dir=output,
+            state_loader=state_class.load_from_file,
+        )
+        assert restored.report_content == content
+        assert restored.state.query == QUERY
+        assert restored.state.is_completed is True

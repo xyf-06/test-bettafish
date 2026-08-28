@@ -10,13 +10,15 @@ import re
 from dataclasses import dataclass
 from typing import Any, Dict, Iterable, List, Sequence
 
+from .research_errors import (
+    CatalogIntegrityError,
+    EvidenceGuardError,
+    ModelOutputUngroundedError,
+)
+
 DEFAULT_MAX_SOURCE_TITLE_CHARS = 300
 DEFAULT_MAX_SOURCE_CONTENT_CHARS = 1200
 DEFAULT_MAX_SOURCE_URL_CHARS = 500
-
-
-class EvidenceGuardError(ValueError):
-    """Raised when generated text is not grounded in raw search evidence."""
 
 
 @dataclass(frozen=True)
@@ -99,13 +101,13 @@ def build_evidence_pack(
 
 def validate_evidence_pack(evidence_pack: EvidencePack) -> None:
     if not evidence_pack.sources:
-        raise EvidenceGuardError("没有 search_history 原始证据")
+        raise CatalogIntegrityError("没有 search_history 原始证据")
 
     source_ids = [source.source_id for source in evidence_pack.sources]
     if len(source_ids) != len(set(source_ids)):
-        raise EvidenceGuardError("EvidencePack 证据编号重复")
+        raise CatalogIntegrityError("EvidencePack 证据编号重复")
     if len(evidence_pack.by_id()) != len(evidence_pack.sources):
-        raise EvidenceGuardError("EvidencePack 证据编号映射异常")
+        raise CatalogIntegrityError("EvidencePack 证据编号映射异常")
 
 
 def _clean_prompt_field(value: str) -> str:
@@ -171,6 +173,15 @@ def _strip_citations(line: str) -> str:
 def _normalize_citation_id(citation_id: str) -> str:
     citation_id = citation_id.strip()
     return citation_id if citation_id.startswith("S") else f"S{citation_id}"
+
+
+def extract_citation_ids(text: str) -> List[str]:
+    """Return unique citation IDs in canonical numeric order."""
+    citation_ids = {
+        _normalize_citation_id(citation_id)
+        for citation_id in _CITATION_RE.findall(text or "")
+    }
+    return sorted(citation_ids, key=lambda value: int(value[1:]))
 
 
 def _normalize_claim_text(text: str) -> str:
@@ -240,9 +251,9 @@ def _iter_cited_claim_segments(line: str):
 
 def enforce_grounded_text(text: str, evidence_pack: EvidencePack, require_citations: bool = True) -> str:
     if not isinstance(text, str):
-        raise EvidenceGuardError("待校验内容必须是字符串")
+        raise ModelOutputUngroundedError("待校验内容必须是字符串")
     if not evidence_pack.sources and text.strip():
-        raise EvidenceGuardError("没有 search_history 原始证据，禁止写入总结或报告")
+        raise CatalogIntegrityError("没有 search_history 原始证据，禁止写入总结或报告")
 
     source_by_id = evidence_pack.by_id()
     errors: List[str] = []
@@ -285,7 +296,7 @@ def enforce_grounded_text(text: str, evidence_pack: EvidencePack, require_citati
                     errors.append(f"第 {line_no} 行数字 {number.strip()} 未出现在所引用的 search_history 原始证据中")
 
     if errors:
-        raise EvidenceGuardError("; ".join(errors[:5]))
+        raise ModelOutputUngroundedError("; ".join(errors[:5]))
 
     return text
 

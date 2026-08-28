@@ -34,6 +34,7 @@ except ImportError:
     from typing_extensions import Literal
 from dataclasses import dataclass, field
 from ..utils.db import dispose_async_engine, fetch_all
+from ..utils.topic_filter import filter_topic_relevant_results_with_stats
 from datetime import datetime, timedelta, date
 from InsightEngine.utils.config import settings
 
@@ -54,6 +55,12 @@ class QueryResult:
     source_table: str = ""
     title: str = ""
     content: str = ""
+    source_id: str = ""
+    evidence_id: str = ""
+    evidence_ids: Tuple[str, ...] = field(default_factory=tuple)
+    parent_source_id: str = ""
+    parent_source_table: str = ""
+    parent_subject_verified: bool = False
 
 @dataclass
 class DBResponse:
@@ -72,7 +79,7 @@ REALTIME_TABLES = {
         "result_platform": "weibo",
         "parent": "weibo_note", "comment": "weibo_note_comment",
         "parent_id": "note_id", "comment_parent_id": "note_id",
-        "topic_fields": ("content", "source_keyword"), "content_type": "note",
+        "body_fields": ("content",), "content_type": "note",
         "url": "note_url", "publish": "create_date_time",
         "comment_publish": "create_date_time",
     },
@@ -80,7 +87,7 @@ REALTIME_TABLES = {
         "result_platform": "zhihu",
         "parent": "zhihu_content", "comment": "zhihu_comment",
         "parent_id": "content_id", "comment_parent_id": "content_id",
-        "topic_fields": ("title", "desc", "content_text", "source_keyword"),
+        "body_fields": ("title", "desc", "content_text"),
         "content_type": "content", "url": "content_url", "publish": "created_time",
         "comment_publish": "publish_time",
     },
@@ -88,14 +95,14 @@ REALTIME_TABLES = {
         "result_platform": "bilibili",
         "parent": "bilibili_video", "comment": "bilibili_video_comment",
         "parent_id": "video_id", "comment_parent_id": "video_id",
-        "topic_fields": ("title", "desc", "source_keyword"), "content_type": "video",
+        "body_fields": ("title", "desc"), "content_type": "video",
         "url": "video_url", "publish": "create_time", "comment_publish": "create_time",
     },
     "xhs": {
         "result_platform": "xhs",
         "parent": "xhs_note", "comment": "xhs_note_comment",
         "parent_id": "note_id", "comment_parent_id": "note_id",
-        "topic_fields": ("title", "desc", "tag_list", "source_keyword"),
+        "body_fields": ("title", "desc", "tag_list"),
         "content_type": "note", "url": "note_url", "publish": "time",
         "comment_publish": "create_time",
     },
@@ -103,21 +110,21 @@ REALTIME_TABLES = {
         "result_platform": "douyin",
         "parent": "douyin_aweme", "comment": "douyin_aweme_comment",
         "parent_id": "aweme_id", "comment_parent_id": "aweme_id",
-        "topic_fields": ("title", "desc", "source_keyword"), "content_type": "video",
+        "body_fields": ("title", "desc"), "content_type": "video",
         "url": "aweme_url", "publish": "create_time", "comment_publish": "create_time",
     },
     "kuaishou": {
         "result_platform": "kuaishou",
         "parent": "kuaishou_video", "comment": "kuaishou_video_comment",
         "parent_id": "video_id", "comment_parent_id": "video_id",
-        "topic_fields": ("title", "desc", "source_keyword"), "content_type": "video",
+        "body_fields": ("title", "desc"), "content_type": "video",
         "url": "video_url", "publish": "create_time", "comment_publish": "create_time",
     },
     "tieba": {
         "result_platform": "tieba",
         "parent": "tieba_note", "comment": "tieba_comment",
         "parent_id": "note_id", "comment_parent_id": "note_id",
-        "topic_fields": ("title", "desc", "source_keyword"), "content_type": "note",
+        "body_fields": ("title", "desc"), "content_type": "note",
         "url": "note_url", "publish": "publish_time", "comment_publish": "publish_time",
     },
 }
@@ -139,6 +146,24 @@ TABLE_TEXT_FIELDS: Dict[str, Tuple[Optional[str], Tuple[str, ...]]] = {
     "xhs_note_comment": (None, ("content",)),
     "zhihu_comment": (None, ("content",)),
     "tieba_comment": (None, ("content",)),
+}
+
+TABLE_SOURCE_ID_FIELDS: Dict[str, str] = {
+    "bilibili_video": "video_id",
+    "douyin_aweme": "aweme_id",
+    "kuaishou_video": "video_id",
+    "weibo_note": "note_id",
+    "xhs_note": "note_id",
+    "zhihu_content": "content_id",
+    "tieba_note": "note_id",
+    "daily_news": "news_id",
+    "bilibili_video_comment": "comment_id",
+    "douyin_aweme_comment": "comment_id",
+    "kuaishou_video_comment": "comment_id",
+    "weibo_note_comment": "comment_id",
+    "xhs_note_comment": "comment_id",
+    "zhihu_comment": "comment_id",
+    "tieba_comment": "comment_id",
 }
 
 # --- 2. 核心客户端与专用工具集 ---
@@ -266,6 +291,14 @@ class MediaCrawlerDB:
         )
         return cls._extract_text_fields(row, title_field, content_fields)
 
+    @classmethod
+    def _extract_source_id(cls, row: Dict[str, Any], table: str) -> str:
+        """Return only the platform-native source ID configured for this table."""
+        field_name = TABLE_SOURCE_ID_FIELDS.get(table)
+        if not field_name:
+            return ""
+        return cls._clean_text(row.get(field_name))
+
     def _available_search_fields(
         self,
         table: str,
@@ -330,7 +363,8 @@ class MediaCrawlerDB:
                 "{title} AS title, {content_primary} AS content_primary, "
                 "{content_secondary} AS content_secondary, {author} AS author, "
                 "{url} AS url, {ts} AS ts, {formula} AS hotness_score, "
-                "{source_keyword} AS source_keyword, '{tbl}' AS tbl "
+                "{source_keyword} AS source_keyword, {source_id} AS source_id, "
+                "'{tbl}' AS tbl "
                 "FROM `{tbl}` WHERE {time_filter}"
             )
             
@@ -355,6 +389,7 @@ class MediaCrawlerDB:
                 "content_primary": text_projection(primary_field),
                 "content_secondary": text_projection(secondary_field),
                 "source_keyword": text_projection("source_keyword"),
+                "source_id": text_projection(TABLE_SOURCE_ID_FIELDS[table]),
             })
 
             all_queries.append(query_template.format(**field_subs))
@@ -383,6 +418,7 @@ class MediaCrawlerDB:
                 hotness_score=row.get("hotness_score", 0.0),
                 source_keyword=row.get("source_keyword"),
                 source_table=row["tbl"],
+                source_id=self._clean_text(row.get("source_id")),
             ))
         return DBResponse("search_hot_content", params_for_log, results=formatted_results, results_count=len(formatted_results))    
 
@@ -437,7 +473,8 @@ class MediaCrawlerDB:
                     publish_time=self._to_datetime(time_key),
                     engagement=self._extract_engagement(row),
                     source_keyword=row.get('source_keyword'),
-                    source_table=table
+                    source_table=table,
+                    source_id=self._extract_source_id(row, table),
                 ))
         return DBResponse("search_topic_globally", params_for_log, results=all_results, results_count=len(all_results))
 
@@ -527,7 +564,8 @@ class MediaCrawlerDB:
                     publish_time=self._to_datetime(time_key),
                     engagement=self._extract_engagement(row),
                     source_keyword=row.get('source_keyword'),
-                    source_table=table
+                    source_table=table,
+                    source_id=self._extract_source_id(row, table),
                 ))
         return DBResponse("search_topic_by_date", params_for_log, results=all_results, results_count=len(all_results))
 
@@ -563,6 +601,7 @@ class MediaCrawlerDB:
         publication_start_date: Optional[str] = None,
         publication_end_date: Optional[str] = None,
         platform_windows: Optional[Dict[str, Dict[str, str]]] = None,
+        topic_aliases: Sequence[str] = (),
     ) -> DBResponse:
         """Return evidence inserted/updated during one MindSpider run.
 
@@ -571,6 +610,7 @@ class MediaCrawlerDB:
         """
         params_for_log = {
             "topic": topic,
+            "topic_aliases": list(topic_aliases or ()),
             "crawl_started_at": crawl_started_at,
             "crawl_finished_at": crawl_finished_at,
             "crawl_keywords": list(crawl_keywords or []),
@@ -579,10 +619,15 @@ class MediaCrawlerDB:
             "publication_start_date": publication_start_date,
             "publication_end_date": publication_end_date,
             "platform_windows": platform_windows or {},
+            "raw_database_results": 0,
+            "body_topic_matches": 0,
+            "keyword_only_hit_dropped": 0,
+            "parent_verified_comments": 0,
         }
         start_ts = self._parse_realtime_timestamp(crawl_started_at)
         end_ts = self._parse_realtime_timestamp(crawl_finished_at)
         keywords = self._normalize_realtime_keywords(crawl_keywords)
+        subject_terms = self._normalize_realtime_keywords((topic, *topic_aliases))
         if start_ts is None or end_ts is None or end_ts < start_ts or not topic:
             return DBResponse("search_topic_realtime", params_for_log, error_message="invalid realtime query metadata")
 
@@ -622,15 +667,22 @@ class MediaCrawlerDB:
                         f"Realtime query skipped {parent_table}: both last_modify_ts and source_keyword are required"
                     )
                     continue
-                topic_fields = [field for field in config["topic_fields"] if field in columns]
-                content_fields = [field for field in topic_fields if field != "source_keyword"]
-                if not topic_fields:
-                    logger.warning(f"Realtime query skipped {parent_table}: no topic fields")
+                body_fields = [
+                    field for field in config["body_fields"] if field in columns
+                ]
+                if not body_fields:
+                    logger.warning(f"Realtime query skipped {parent_table}: no body fields")
                     continue
-                topic_params: Dict[str, Any] = {"topic": f"%{topic}%", "limit": max(1, int(limit_per_table))}
+                topic_params: Dict[str, Any] = {
+                    "limit": max(1, int(limit_per_table))
+                }
                 topic_clauses: List[str] = []
-                if content_fields:
-                    topic_clauses.extend(f"`{field}` LIKE :topic" for field in content_fields)
+                for term_index, subject_term in enumerate(subject_terms):
+                    parameter = f"topic_{term_index}"
+                    topic_params[parameter] = f"%{subject_term}%"
+                    topic_clauses.extend(
+                        f"`{field}` LIKE :{parameter}" for field in body_fields
+                    )
                 meta_clauses: List[str] = []
                 if "last_modify_ts" in realtime_fields:
                     topic_params.update({
@@ -646,7 +698,6 @@ class MediaCrawlerDB:
                         topic_params[name] = keyword
                     exact_keyword_clause = f"`source_keyword` IN ({', '.join(keyword_names)})"
                     meta_clauses.append(exact_keyword_clause)
-                    topic_clauses.append(exact_keyword_clause)
                 if not keywords:
                     logger.warning(f"Realtime query skipped {parent_table}: no crawl keywords")
                     continue
@@ -714,12 +765,18 @@ class MediaCrawlerDB:
                     f"ORDER BY `{order_field}` DESC, `id` DESC LIMIT :limit"
                 )
                 parents = self._execute_query(query, topic_params)
+                params_for_log["raw_database_results"] += len(parents)
             except Exception as exc:
                 logger.warning(f"Realtime parent query failed for {platform}: {exc}")
                 realtime_errors.append(f"{platform} parent: {exc}")
                 continue
 
             parent_by_id: Dict[str, Dict[str, Any]] = {}
+            filter_contract = {
+                "topic": topic,
+                "topic_aliases": tuple(topic_aliases or ()),
+                "original_query": topic,
+            }
             for row in parents:
                 publish_time = self._to_datetime(row.get(config["publish"]))
                 if (publication_start_date or publication_end_date) and publish_time is None:
@@ -731,10 +788,8 @@ class MediaCrawlerDB:
                 parent_id = row.get(config["parent_id"])
                 if parent_id is None:
                     continue
-                parent_id_key = str(parent_id)
-                parent_by_id[parent_id_key] = row
                 title, body, display_text = self._extract_table_text(row, parent_table)
-                results.append(QueryResult(
+                parent_result = QueryResult(
                     platform=config["result_platform"],
                     content_type=config["content_type"],
                     title_or_content=display_text,
@@ -746,7 +801,21 @@ class MediaCrawlerDB:
                     engagement=self._extract_engagement(row),
                     source_keyword=row.get("source_keyword"),
                     source_table=parent_table,
-                ))
+                    source_id=self._extract_source_id(row, parent_table),
+                )
+                outcome = filter_topic_relevant_results_with_stats(
+                    [parent_result],
+                    filter_contract,
+                    crawl_keywords=keywords,
+                )
+                params_for_log["body_topic_matches"] += outcome.body_topic_matches
+                params_for_log["keyword_only_hit_dropped"] += (
+                    outcome.keyword_only_hit_dropped
+                )
+                if not outcome.results:
+                    continue
+                parent_by_id[str(parent_id)] = row
+                results.append(parent_result)
             if not parent_by_id:
                 continue
             parent_maps[platform] = parent_by_id
@@ -798,6 +867,7 @@ class MediaCrawlerDB:
                 )
                 comment_params["comment_limit"] = max(1, int(limit_per_table))
                 comments = self._execute_query(comment_query, comment_params)
+                params_for_log["raw_database_results"] += len(comments)
             except Exception as exc:
                 logger.warning(f"Realtime comment query failed for {platform}: {exc}")
                 realtime_errors.append(f"{platform} comments: {exc}")
@@ -808,7 +878,8 @@ class MediaCrawlerDB:
                 if parent is None:
                     continue
                 comment_body = self._clean_text(row.get("content"))
-                results.append(QueryResult(
+                parent_source_id = self._extract_source_id(parent, parent_table)
+                comment_result = QueryResult(
                     platform=config["result_platform"],
                     content_type="comment",
                     title_or_content=comment_body,
@@ -818,15 +889,31 @@ class MediaCrawlerDB:
                     url=parent.get(config["url"]) or parent.get("url"),
                     publish_time=self._to_datetime(row.get(config["comment_publish"])),
                     engagement=self._extract_engagement(row),
-                    source_keyword=parent.get("source_keyword") or topic,
+                    source_keyword=parent.get("source_keyword") or "",
                     source_table=comment_table,
-                ))
+                    source_id=self._extract_source_id(row, comment_table),
+                    parent_source_id=parent_source_id,
+                    parent_source_table=parent_table,
+                    parent_subject_verified=bool(parent_source_id),
+                )
+                if comment_result.parent_subject_verified:
+                    results.append(comment_result)
+                    params_for_log["parent_verified_comments"] += 1
 
         logger.info(
             f"Realtime query completed: platforms={selected_platforms}, parents={sum(1 for result in results if result.content_type != 'comment')}, comments={sum(1 for result in results if result.content_type == 'comment')}"
         )
         if realtime_errors:
             params_for_log["realtime_errors"] = realtime_errors
+        logger.info(
+            "Realtime evidence counts: raw_database_results={} "
+            "body_topic_matches={} keyword_only_hit_dropped={} "
+            "parent_verified_comments={}",
+            params_for_log["raw_database_results"],
+            params_for_log["body_topic_matches"],
+            params_for_log["keyword_only_hit_dropped"],
+            params_for_log["parent_verified_comments"],
+        )
         return DBResponse("search_topic_realtime", params_for_log, results=results, results_count=len(results))
         
     def get_comments_for_topic(self, topic: str, limit: int = 500) -> DBResponse:
@@ -853,9 +940,14 @@ class MediaCrawlerDB:
             like_col = 'comment_like_count' if 'comment_like_count' in cols else 'like_count' if 'like_count' in cols else None
             time_col = 'publish_time' if 'publish_time' in cols else 'create_date_time' if 'create_date_time' in cols else 'create_time'
             like_select = f"`{like_col}` as likes" if like_col else "'0' as likes"
+            source_id_field = TABLE_SOURCE_ID_FIELDS[table]
+            source_id_select = (
+                f"`{source_id_field}`" if source_id_field in cols else "NULL"
+            )
             
             query = (f"SELECT '{table.split('_')[0]}' as platform, `content`, `{author_col}` as author, "
-                     f"`{time_col}` as ts, {like_select}, '{table}' as source_table "
+                     f"`{time_col}` as ts, {like_select}, {source_id_select} as source_id, "
+                     f"'{table}' as source_table "
                      f"FROM `{table}` WHERE `content` LIKE %s")
             all_queries.append(query)
 
@@ -878,6 +970,7 @@ class MediaCrawlerDB:
                     else 0
                 },
                 source_table=row["source_table"],
+                source_id=self._clean_text(row.get("source_id")),
                 title="",
                 content=comment_body,
             ))
@@ -974,6 +1067,7 @@ class MediaCrawlerDB:
                     engagement=self._extract_engagement(row),
                     source_keyword=row.get('source_keyword'),
                     source_table=table,
+                    source_id=self._extract_source_id(row, table),
                     title=title,
                     content=body,
                 ))

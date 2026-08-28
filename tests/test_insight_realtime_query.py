@@ -7,7 +7,7 @@ from unittest.mock import patch
 import pytest
 
 from InsightEngine.agent import DeepSearchAgent
-from InsightEngine.tools.search import MediaCrawlerDB
+from InsightEngine.tools.search import DBResponse, MediaCrawlerDB, QueryResult
 from InsightEngine.utils.evidence_guard import EvidenceGuardError
 from InsightEngine.utils.mindspider_prefetch import (
     MindSpiderPrefetchConfig,
@@ -59,6 +59,114 @@ def test_realtime_parent_sql_requires_window_and_source_keyword_with_and():
     assert " OR " not in metadata_clause
     assert parent_params["window_start"] == 1786701600123
     assert parent_params["window_end"] == 1786701602456
+
+
+def test_realtime_parent_sql_keeps_provenance_out_of_body_or_clause():
+    columns = {
+        "weibo_note": {
+            "note_id", "content", "note_url", "create_date_time",
+            "last_modify_ts", "source_keyword",
+        },
+    }
+    db = _db(columns)
+
+    db.search_topic_realtime(
+        topic="iPhone17",
+        topic_aliases=("iPhone 17", "iPhone-17"),
+        crawl_started_at="2026-08-14T10:00:00.123Z",
+        crawl_finished_at="2026-08-14T10:00:02.456Z",
+        crawl_keywords=("iPhone17", "iPhone17 反馈"),
+        platforms=("wb",),
+    )
+
+    parent_query, params = db._captured[0]
+    metadata_sql, body_sql = parent_query.split(") AND (", 1)
+    assert "`source_keyword` IN" in metadata_sql
+    assert "source_keyword" not in body_sql
+    assert "`content` LIKE :topic_0" in body_sql
+    assert "`content` LIKE :topic_1" in body_sql
+    assert "`content` LIKE :topic_2" in body_sql
+    assert params["topic_0"] == "%iPhone17%"
+    assert params["topic_1"] == "%iPhone 17%"
+    assert params["topic_2"] == "%iPhone-17%"
+
+
+def test_realtime_rejects_keyword_only_parent_even_if_database_stub_returns_it():
+    columns = {
+        "weibo_note": {
+            "note_id", "content", "note_url", "create_date_time",
+            "last_modify_ts", "source_keyword",
+        },
+    }
+    db = object.__new__(MediaCrawlerDB)
+    db._get_table_columns = lambda table: columns.get(table, set())
+    db._execute_query = lambda query, params=None: [{
+        "id": 1,
+        "note_id": "wb-noise-1",
+        "content": "适合学习的爵士背景音乐",
+        "note_url": "https://weibo.test/noise",
+        "create_date_time": "2026-08-14 10:00:01",
+        "last_modify_ts": 1786701601000,
+        "source_keyword": "iPhone17",
+    }]
+
+    response = db.search_topic_realtime(
+        topic="iPhone17",
+        topic_aliases=("iPhone 17", "iPhone-17"),
+        crawl_started_at="2026-08-14T10:00:00.123Z",
+        crawl_finished_at="2026-08-14T10:00:02.456Z",
+        crawl_keywords=("iPhone17",),
+        platforms=("wb",),
+    )
+
+    assert response.results == []
+    assert response.parameters["raw_database_results"] == 1
+    assert response.parameters["body_topic_matches"] == 0
+    assert response.parameters["keyword_only_hit_dropped"] == 1
+
+
+def test_one_platform_failure_does_not_discard_other_verified_results():
+    db = object.__new__(MediaCrawlerDB)
+    columns = {
+        "weibo_note": {
+            "note_id", "content", "note_url", "create_date_time",
+            "last_modify_ts", "source_keyword",
+        },
+    }
+
+    def get_columns(table):
+        if table == "xhs_note":
+            raise RuntimeError("xhs unavailable")
+        return columns.get(table, set())
+
+    def execute(query, params=None):
+        if "FROM `weibo_note`" in query:
+            return [{
+                "id": 1,
+                "note_id": "wb-1",
+                "content": "iPhone17 信号体验",
+                "note_url": "https://weibo.test/1",
+                "create_date_time": "2026-08-14 10:00:01",
+                "last_modify_ts": 1786701601000,
+                "source_keyword": "iPhone17",
+            }]
+        return []
+
+    db._get_table_columns = get_columns
+    db._execute_query = execute
+    response = db.search_topic_realtime(
+        topic="iPhone17",
+        crawl_started_at="2026-08-14T10:00:00.123Z",
+        crawl_finished_at="2026-08-14T10:00:02.456Z",
+        crawl_keywords=("iPhone17",),
+        platforms=("xhs", "wb"),
+    )
+
+    assert [item.source_id for item in response.results] == ["wb-1"]
+    assert any(
+        "xhs parent" in item
+        for item in response.parameters["realtime_errors"]
+    )
 
 
 def test_realtime_parent_sql_uses_platform_specific_window():
@@ -318,6 +426,73 @@ def test_agent_prefetch_uses_contract_aliases_and_platforms(tmp_path):
     assert kwargs["query_contract"] is contract
     assert kwargs["topic_aliases"] == contract.topic_aliases
     assert kwargs["facets"] == contract.facets
+
+
+def test_agent_passes_contract_aliases_to_realtime_database_search():
+    captured = {}
+
+    class SearchAgency:
+        def search_topic_realtime(self, **kwargs):
+            captured.update(kwargs)
+            return DBResponse("search_topic_realtime", kwargs)
+
+    agent = object.__new__(DeepSearchAgent)
+    agent.config = SimpleNamespace(
+        DEFAULT_SEARCH_TOPIC_GLOBALLY_LIMIT_PER_TABLE=10,
+        ENABLE_SENTIMENT_ANALYSIS=False,
+    )
+    agent.query_contract = QueryContract.from_components(
+        original_query="分析iPhone17的大众反馈情况",
+        topic="iPhone17",
+        topic_aliases=("iPhone 17", "iPhone-17"),
+        facets=("反馈",),
+    )
+    agent.state = SimpleNamespace(query=agent.query_contract.original_query)
+    agent.search_agency = SearchAgency()
+
+    agent.execute_search_tool(
+        "search_topic_realtime",
+        "iPhone17 反馈",
+        crawl_started_at="2026-08-14T10:00:00.123Z",
+        crawl_finished_at="2026-08-14T10:00:02.456Z",
+        crawl_keywords=("iPhone17",),
+        platforms=("wb",),
+    )
+
+    assert captured["topic"] == "iPhone17"
+    assert captured["topic_aliases"] == ("iPhone 17", "iPhone-17")
+
+
+def test_agent_records_keyword_only_topic_filter_diagnostics():
+    agent = object.__new__(DeepSearchAgent)
+    response = DBResponse(
+        "search_topic_realtime",
+        {"crawl_keywords": ["iPhone17"]},
+        results=[
+            QueryResult(
+                platform="weibo",
+                content_type="note",
+                title_or_content="爵士乐收藏",
+                content="适合学习的背景音乐",
+                source_keyword="iPhone17",
+            )
+        ],
+        results_count=1,
+    )
+    contract = {
+        "topic": "iPhone17",
+        "topic_aliases": ["iPhone 17", "iPhone-17"],
+        "facets": ["反馈"],
+        "original_query": "分析iPhone17的大众反馈情况",
+    }
+
+    filtered = agent._filter_search_response_by_topic(
+        response, contract, "iPhone17 反馈"
+    )
+
+    assert filtered.results == []
+    assert filtered.parameters["keyword_only_hit_dropped"] == 1
+    assert filtered.parameters["body_topic_matches"] == 0
 
 
 def test_realtime_context_preserves_platform_windows():
