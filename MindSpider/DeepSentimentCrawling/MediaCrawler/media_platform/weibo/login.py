@@ -1,18 +1,27 @@
-# 声明：本代码仅供学习和研究目的使用。使用者应遵守以下原则：  
-# 1. 不得用于任何商业用途。  
-# 2. 使用时应遵守目标平台的使用条款和robots.txt规则。  
-# 3. 不得进行大规模爬取或对平台造成运营干扰。  
-# 4. 应合理控制请求频率，避免给目标平台带来不必要的负担。   
+# -*- coding: utf-8 -*-
+# Copyright (c) 2025 relakkes@gmail.com
+#
+# This file is part of MediaCrawler project.
+# Repository: https://github.com/NanmiCoder/MediaCrawler/blob/main/media_platform/weibo/login.py
+# GitHub: https://github.com/NanmiCoder
+# Licensed under NON-COMMERCIAL LEARNING LICENSE 1.1
+#
+
+# 声明：本代码仅供学习和研究目的使用。使用者应遵守以下原则：
+# 1. 不得用于任何商业用途。
+# 2. 使用时应遵守目标平台的使用条款和robots.txt规则。
+# 3. 不得进行大规模爬取或对平台造成运营干扰。
+# 4. 应合理控制请求频率，避免给目标平台带来不必要的负担。
 # 5. 不得用于任何非法或不当的用途。
-#   
-# 详细许可条款请参阅项目根目录下的LICENSE文件。  
-# 使用本代码即表示您同意遵守上述原则和LICENSE中的所有条款。  
+#
+# 详细许可条款请参阅项目根目录下的LICENSE文件。
+# 使用本代码即表示您同意遵守上述原则和LICENSE中的所有条款。
 
 
 # -*- coding: utf-8 -*-
 # @Author  : relakkes@gmail.com
 # @Time    : 2023/12/23 15:42
-# @Desc    : 微博登录实现
+# @Desc    : Weibo login implementation
 
 import asyncio
 import functools
@@ -43,11 +52,11 @@ class WeiboLogin(AbstractLogin):
         self.cookie_str = cookie_str
         self.weibo_sso_login_url = "https://passport.weibo.com/sso/signin?entry=miniblog&source=miniblog"
 
-    async def begin(self, force_qrcode: bool = False):
+    async def begin(self):
         """Start login weibo"""
         utils.logger.info("[WeiboLogin.begin] Begin login weibo ...")
         if config.LOGIN_TYPE == "qrcode":
-            await self.login_by_qrcode(force_qrcode=force_qrcode)
+            await self.login_by_qrcode()
         elif config.LOGIN_TYPE == "phone":
             await self.login_by_mobile()
         elif config.LOGIN_TYPE == "cookie":
@@ -73,60 +82,9 @@ class WeiboLogin(AbstractLogin):
             return True
         return False
 
-    async def has_cached_login_state(self) -> bool:
-        """Return True when the current browser profile already contains Weibo login cookies."""
-        current_cookie = await self.browser_context.cookies()
-        _, cookie_dict = utils.convert_cookies(current_cookie)
-        if bool(
-            cookie_dict.get("SSOLoginState")
-            or cookie_dict.get("SUB")
-            or cookie_dict.get("SUBP")
-            or cookie_dict.get("ALF")
-            or cookie_dict.get("M_WEIBOCN_PARAMS")
-            or cookie_dict.get("WBPSESS")
-        ):
-            return True
-        return await self._page_looks_logged_in()
-
-    async def _page_looks_logged_in(self) -> bool:
-        """Detect an already-open logged-in Weibo page when cookies use unexpected names."""
-        try:
-            return bool(await self.context_page.evaluate(
-                """() => {
-                    const text = document.body ? document.body.innerText || "" : "";
-                    const loggedInText = /(消息|私信|我的首页|我的关注|个人主页|发布|关注|粉丝)/;
-                    const loggedOutText = /(扫码登录|账号登录|验证码登录|登录[/]注册|立即登录)/;
-                    const selectors = [
-                        'a[href*="/u/"]',
-                        'a[href*="/profile"]',
-                        '[class*="avatar"]',
-                        '[class*="Avatar"]',
-                        '[alt*="头像"]'
-                    ];
-                    const isVisible = (el) => {
-                        const style = window.getComputedStyle(el);
-                        const rect = el.getBoundingClientRect();
-                        return style.display !== "none" && style.visibility !== "hidden" && rect.width > 0 && rect.height > 0;
-                    };
-                    if (selectors.some((selector) => Array.from(document.querySelectorAll(selector)).some(isVisible))) {
-                        return true;
-                    }
-                    if (loggedInText.test(text) && !loggedOutText.test(text)) {
-                        return true;
-                    }
-                    return false;
-                }"""
-            ))
-        except Exception:
-            return False
-
-    async def login_by_qrcode(self, force_qrcode: bool = False):
+    async def login_by_qrcode(self):
         """login weibo website and keep webdriver login state"""
         utils.logger.info("[WeiboLogin.login_by_qrcode] Begin login weibo by qrcode ...")
-        if not force_qrcode and await self.has_cached_login_state():
-            utils.logger.info("[WeiboLogin.login_by_qrcode] Cached/profile login state found; skip qrcode login.")
-            return
-
         await self.context_page.goto(self.weibo_sso_login_url)
         # find login qrcode
         qrcode_img_selector = "xpath=//img[@class='w-full h-full']"
@@ -136,7 +94,7 @@ class WeiboLogin(AbstractLogin):
         )
         if not base64_qrcode_img:
             utils.logger.info("[WeiboLogin.login_by_qrcode] login failed , have not found qrcode please check ....")
-            sys.exit(1)
+            sys.exit()
 
         # show login qrcode
         partial_show_qrcode = functools.partial(utils.show_qrcode, base64_qrcode_img)
@@ -153,7 +111,7 @@ class WeiboLogin(AbstractLogin):
             await self.check_login_state(no_logged_in_session)
         except RetryError:
             utils.logger.info("[WeiboLogin.login_by_qrcode] Login weibo failed by qrcode login method ...")
-            sys.exit(1)
+            sys.exit()
 
         wait_redirect_seconds = 5
         utils.logger.info(

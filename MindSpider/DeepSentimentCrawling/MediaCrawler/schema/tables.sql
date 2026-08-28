@@ -455,12 +455,22 @@ CREATE TABLE tieba_comment
     KEY               `idx_tieba_comment_publish_time` (`publish_time`)
 ) ENGINE=InnoDB AUTO_INCREMENT=1 DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci COMMENT='贴吧评论表';
 
+alter table bilibili_video add column `creator_hash` varchar(64) default null comment 'creator anonymized hash';
 alter table bilibili_video add column `source_keyword` varchar(255) default '' comment '搜索来源关键字';
+alter table bilibili_video_comment add column `creator_hash` varchar(64) default null comment 'creator anonymized hash';
+alter table douyin_aweme add column `creator_hash` varchar(64) default null comment 'creator anonymized hash';
 alter table douyin_aweme add column `source_keyword` varchar(255) default '' comment '搜索来源关键字';
+alter table douyin_aweme_comment add column `creator_hash` varchar(64) default null comment 'creator anonymized hash';
+alter table kuaishou_video add column `creator_hash` varchar(64) default null comment 'creator anonymized hash';
 alter table kuaishou_video add column `source_keyword` varchar(255) default '' comment '搜索来源关键字';
+alter table kuaishou_video_comment add column `creator_hash` varchar(64) default null comment 'creator anonymized hash';
+alter table weibo_note add column `creator_hash` varchar(64) default null comment 'creator anonymized hash';
 alter table weibo_note add column `source_keyword` varchar(255) default '' comment '搜索来源关键字';
+alter table weibo_note_comment add column `creator_hash` varchar(64) default null comment 'creator anonymized hash';
 alter table xhs_note add column `source_keyword` varchar(255) default '' comment '搜索来源关键字';
+alter table tieba_note add column `creator_hash` varchar(64) default null comment 'creator anonymized hash';
 alter table tieba_note add column `source_keyword` varchar(255) default '' comment '搜索来源关键字';
+alter table tieba_comment add column `creator_hash` varchar(64) default null comment 'creator anonymized hash';
 
 
 DROP TABLE IF EXISTS `weibo_creator`;
@@ -556,6 +566,9 @@ CREATE TABLE `zhihu_comment` (
     KEY `idx_zhihu_comment_content_id` (`content_id`),
     KEY `idx_zhihu_comment_publish_time` (`publish_time`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci COMMENT='知乎评论';
+
+alter table zhihu_content add column `creator_hash` varchar(64) default null comment 'creator anonymized hash';
+alter table zhihu_comment add column `creator_hash` varchar(64) default null comment 'creator anonymized hash';
 
 DROP TABLE IF EXISTS `zhihu_creator`;
 CREATE TABLE `zhihu_creator` (

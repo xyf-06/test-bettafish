@@ -1,3 +1,12 @@
+# -*- coding: utf-8 -*-
+# Copyright (c) 2025 relakkes@gmail.com
+#
+# This file is part of MediaCrawler project.
+# Repository: https://github.com/NanmiCoder/MediaCrawler/blob/main/store/bilibili/__init__.py
+# GitHub: https://github.com/NanmiCoder
+# Licensed under NON-COMMERCIAL LEARNING LICENSE 1.1
+#
+
 # 声明：本代码仅供学习和研究目的使用。使用者应遵守以下原则：
 # 1. 不得用于任何商业用途。
 # 2. 使用时应遵守目标平台的使用条款和robots.txt规则。
@@ -17,6 +26,7 @@ from typing import List
 
 import config
 from var import source_keyword_var
+from tools.user_hash import anonymize_user_id, mask_nickname
 
 from ._store_impl import *
 from .bilibilli_store_media import *
@@ -26,16 +36,19 @@ class BiliStoreFactory:
     STORES = {
         "csv": BiliCsvStoreImplement,
         "db": BiliDbStoreImplement,
+        "postgres": BiliDbStoreImplement,
         "json": BiliJsonStoreImplement,
+        "jsonl": BiliJsonlStoreImplement,
         "sqlite": BiliSqliteStoreImplement,
-        "postgresql": BiliDbStoreImplement,
+        "mongodb": BiliMongoStoreImplement,
+        "excel": BiliExcelStoreImplement,
     }
 
     @staticmethod
     def create_store() -> AbstractStore:
         store_class = BiliStoreFactory.STORES.get(config.SAVE_DATA_OPTION)
         if not store_class:
-            raise ValueError("[BiliStoreFactory.create_store] Invalid save option only supported csv or db or json or sqlite or postgresql ...")
+            raise ValueError("[BiliStoreFactory.create_store] Invalid save option only supported csv or db or json or sqlite or mongodb or excel ...")
         return store_class()
 
 
@@ -43,19 +56,16 @@ async def update_bilibili_video(video_item: Dict):
     video_item_view: Dict = video_item.get("View")
     video_user_info: Dict = video_item_view.get("owner")
     video_item_stat: Dict = video_item_view.get("stat")
-    # 保持 video_id 为整数类型，匹配数据库 BigInteger 字段
-    video_id = int(video_item_view.get("aid"))
+    video_id = str(video_item_view.get("aid"))
     save_content_item = {
         "video_id": video_id,
         "video_type": "video",
         "title": video_item_view.get("title", "")[:500],
         "desc": video_item_view.get("desc", "")[:500],
         "create_time": video_item_view.get("pubdate"),
-        # user_id 和 liked_count 需要保持为整数类型，匹配数据库 BigInteger/Integer 字段
-        "user_id": int(video_user_info.get("mid")) if video_user_info.get("mid") else None,
-        "nickname": video_user_info.get("name"),
-        "avatar": video_user_info.get("face", ""),
-        "liked_count": int(video_item_stat.get("like", 0)) if video_item_stat.get("like") else None,
+        "creator_hash": anonymize_user_id(video_user_info.get("mid")),  # 创作者匿名哈希(不存原始 mid)
+        "nickname": mask_nickname(video_user_info.get("name")),  # 用户昵称(已脱敏)
+        "liked_count": str(video_item_stat.get("like", "")),
         "disliked_count": str(video_item_stat.get("dislike", "")),
         "video_play_count": str(video_item_stat.get("view", "")),
         "video_favorite_count": str(video_item_stat.get("favorite", "")),
@@ -73,24 +83,8 @@ async def update_bilibili_video(video_item: Dict):
 
 
 async def update_up_info(video_item: Dict):
-    video_item_card_list: Dict = video_item.get("Card")
-    video_item_card: Dict = video_item_card_list.get("card")
-    # user_id 需要保持为整数类型，匹配数据库 BigInteger 字段
-    mid_value = video_item_card.get("mid")
-    saver_up_info = {
-        "user_id": int(mid_value) if mid_value else None,
-        "nickname": video_item_card.get("name"),
-        "sex": video_item_card.get("sex"),
-        "sign": video_item_card.get("sign"),
-        "avatar": video_item_card.get("face"),
-        "last_modify_ts": utils.get_current_timestamp(),
-        "total_fans": video_item_card.get("fans"),
-        "total_liked": video_item_card_list.get("like_num"),
-        "user_rank": video_item_card.get("level_info").get("current_level"),
-        "is_official": video_item_card.get("official_verify").get("type"),
-    }
-    utils.logger.info(f"[store.bilibili.update_up_info] bilibili user_id:{video_item_card.get('mid')}")
-    await BiliStoreFactory.create_store().store_creator(creator=saver_up_info)
+    # 教学版：UP 主个人资料(昵称/性别/签名/头像/粉丝数等)不再落库，防骚扰。
+    return
 
 
 async def batch_update_bilibili_video_comments(video_id: str, comments: List[Dict]):
@@ -101,29 +95,19 @@ async def batch_update_bilibili_video_comments(video_id: str, comments: List[Dic
 
 
 async def update_bilibili_video_comment(video_id: str, comment_item: Dict):
-    # comment_id 和 video_id 需要保持为整数类型，匹配数据库 BigInteger 字段
-    rpid_value = comment_item.get("rpid")
-    comment_id = int(rpid_value) if rpid_value else None
+    comment_id = str(comment_item.get("rpid"))
     parent_comment_id = str(comment_item.get("parent", 0))
     content: Dict = comment_item.get("content")
     user_info: Dict = comment_item.get("member")
-    # like_count 需要保持为字符串类型，匹配数据库 Text 字段
-    like_count_value = comment_item.get("like", 0)
-    like_count = str(like_count_value) if like_count_value is not None else "0"
-    # 将 video_id 转换为整数类型，匹配数据库 BigInteger 字段
-    video_id_int = int(video_id) if video_id else None
+    like_count: int = comment_item.get("like", 0)
     save_comment_item = {
         "comment_id": comment_id,
         "parent_comment_id": parent_comment_id,
         "create_time": comment_item.get("ctime"),
-        "video_id": video_id_int,
+        "video_id": str(video_id),
         "content": content.get("message"),
-        # user_id 需要保持为字符串类型，匹配数据库 String(255) 字段
-        "user_id": str(user_info.get("mid")) if user_info.get("mid") else None,
-        "nickname": user_info.get("uname"),
-        "sex": user_info.get("sex"),
-        "sign": user_info.get("sign"),
-        "avatar": user_info.get("avatar"),
+        "creator_hash": anonymize_user_id(user_info.get("mid")),  # 创作者匿名哈希(不存原始 mid)
+        "nickname": mask_nickname(user_info.get("uname")),  # 用户昵称(已脱敏)
         "sub_comment_count": str(comment_item.get("rcount", 0)),
         "like_count": like_count,
         "last_modify_ts": utils.get_current_timestamp(),
@@ -148,29 +132,13 @@ async def store_video(aid, video_content, extension_file_name):
 
 
 async def batch_update_bilibili_creator_fans(creator_info: Dict, fans_list: List[Dict]):
-    if not fans_list:
-        return
-    for fan_item in fans_list:
-        fan_info: Dict = {
-            "id": fan_item.get("mid"),
-            "name": fan_item.get("uname"),
-            "sign": fan_item.get("sign"),
-            "avatar": fan_item.get("face"),
-        }
-        await update_bilibili_creator_contact(creator_info=creator_info, fan_info=fan_info)
+    # 教学版：不再采集/存储粉丝列表(其他用户的个人信息)，防骚扰。
+    return
 
 
 async def batch_update_bilibili_creator_followings(creator_info: Dict, followings_list: List[Dict]):
-    if not followings_list:
-        return
-    for following_item in followings_list:
-        following_info: Dict = {
-            "id": following_item.get("mid"),
-            "name": following_item.get("uname"),
-            "sign": following_item.get("sign"),
-            "avatar": following_item.get("face"),
-        }
-        await update_bilibili_creator_contact(creator_info=following_info, fan_info=creator_info)
+    # 教学版：不再采集/存储关注列表(其他用户的个人信息)，防骚扰。
+    return
 
 
 async def batch_update_bilibili_creator_dynamics(creator_info: Dict, dynamics_list: List[Dict]):
@@ -200,29 +168,15 @@ async def batch_update_bilibili_creator_dynamics(creator_info: Dict, dynamics_li
 
 
 async def update_bilibili_creator_contact(creator_info: Dict, fan_info: Dict):
-    # up_id 和 fan_id 需要保持为整数类型，匹配数据库 BigInteger 字段
-    up_id_value = creator_info.get("id")
-    fan_id_value = fan_info.get("id")
-    save_contact_item = {
-        "up_id": int(up_id_value) if up_id_value else None,
-        "fan_id": int(fan_id_value) if fan_id_value else None,
-        "up_name": creator_info.get("name"),
-        "fan_name": fan_info.get("name"),
-        "up_sign": creator_info.get("sign"),
-        "fan_sign": fan_info.get("sign"),
-        "up_avatar": creator_info.get("avatar"),
-        "fan_avatar": fan_info.get("avatar"),
-        "last_modify_ts": utils.get_current_timestamp(),
-    }
-
-    await BiliStoreFactory.create_store().store_contact(contact_item=save_contact_item)
+    # 教学版：UP-粉丝关系表已移除，不再存储联系人信息。
+    return
 
 
 async def update_bilibili_creator_dynamic(creator_info: Dict, dynamic_info: Dict):
     save_dynamic_item = {
         "dynamic_id": dynamic_info["dynamic_id"],
-        "user_id": creator_info["id"],
-        "user_name": creator_info["name"],
+        "creator_hash": anonymize_user_id(creator_info.get("id")),  # 创作者匿名哈希(不存原始 ID)
+        "user_name": mask_nickname(creator_info.get("name")),  # 用户名称(已脱敏)
         "text": dynamic_info["text"],
         "type": dynamic_info["type"],
         "pub_ts": dynamic_info["pub_ts"],

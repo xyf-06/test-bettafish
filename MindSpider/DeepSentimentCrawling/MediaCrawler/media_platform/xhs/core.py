@@ -1,3 +1,12 @@
+# -*- coding: utf-8 -*-
+# Copyright (c) 2025 relakkes@gmail.com
+#
+# This file is part of MediaCrawler project.
+# Repository: https://github.com/NanmiCoder/MediaCrawler/blob/main/media_platform/xhs/core.py
+# GitHub: https://github.com/NanmiCoder
+# Licensed under NON-COMMERCIAL LEARNING LICENSE 1.1
+#
+
 # 声明：本代码仅供学习和研究目的使用。使用者应遵守以下原则：
 # 1. 不得用于任何商业用途。
 # 2. 使用时应遵守目标平台的使用条款和robots.txt规则。
@@ -9,10 +18,11 @@
 # 使用本代码即表示您同意遵守上述原则和LICENSE中的所有条款。
 
 import asyncio
+import json
 import os
 import random
 from asyncio import Task
-from typing import Dict, List, Optional
+from typing import Any, Dict, List, Optional
 
 from playwright.async_api import (
     BrowserContext,
@@ -25,19 +35,20 @@ from tenacity import RetryError
 
 import config
 from base.base_crawler import AbstractCrawler
-from config import CRAWLER_MAX_COMMENTS_COUNT_SINGLENOTES
 from model.m_xiaohongshu import NoteUrlInfo, CreatorUrlInfo
 from proxy.proxy_ip_pool import IpInfoModel, create_ip_pool
 from store import xhs as xhs_store
 from tools import utils
-from tools.browser_launcher import CDPProfileBusyError
 from tools.cdp_browser import CDPBrowserManager
-from tools.crawler_limits import bounded_items
-from tools.session_probe import choose_login_action, probe_login_state
 from var import crawler_type_var, source_keyword_var
 
 from .client import XiaoHongShuClient
-from .exception import DataFetchError, VerificationRequired
+from .exception import (
+    DataFetchError,
+    IPBlockError,
+    NoteNotFoundError,
+    PlatformAccessError,
+)
 from .field import SearchSortType
 from .help import parse_note_info_from_note_url, parse_creator_info_from_url, get_search_id
 from .login import XiaoHongShuLogin
@@ -50,22 +61,37 @@ class XiaoHongShuCrawler(AbstractCrawler):
     cdp_manager: Optional[CDPBrowserManager]
 
     def __init__(self) -> None:
-        self.index_url = "https://www.xiaohongshu.com"
+        self.index_url = "https://www.rednote.com" if config.XHS_INTERNATIONAL else "https://www.xiaohongshu.com"
+        self.cookie_urls = [self.index_url]
         # self.user_agent = utils.get_user_agent()
         self.user_agent = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36"
         self.cdp_manager = None
+        self.ip_proxy_pool = None  # Proxy IP pool for automatic proxy refresh
+
+    @staticmethod
+    def _successful_note_details(note_details: List[Any], context: str) -> List[Dict]:
+        successful_note_details = []
+        for note_detail in note_details:
+            if isinstance(note_detail, BaseException):
+                utils.logger.warning(
+                    f"[XiaoHongShuCrawler.{context}] Skip failed note detail task: {note_detail}"
+                )
+                continue
+            if note_detail:
+                successful_note_details.append(note_detail)
+        return successful_note_details
 
     async def start(self) -> None:
         playwright_proxy_format, httpx_proxy_format = None, None
         if config.ENABLE_IP_PROXY:
-            ip_proxy_pool = await create_ip_pool(config.IP_PROXY_POOL_COUNT, enable_validate_ip=True)
-            ip_proxy_info: IpInfoModel = await ip_proxy_pool.get_proxy()
+            self.ip_proxy_pool = await create_ip_pool(config.IP_PROXY_POOL_COUNT, enable_validate_ip=True)
+            ip_proxy_info: IpInfoModel = await self.ip_proxy_pool.get_proxy()
             playwright_proxy_format, httpx_proxy_format = utils.format_proxy_info(ip_proxy_info)
 
         async with async_playwright() as playwright:
-            # 根据配置选择启动模式
+            # Choose launch mode based on configuration
             if config.ENABLE_CDP_MODE:
-                utils.logger.info("[XiaoHongShuCrawler] 使用CDP模式启动浏览器")
+                utils.logger.info("[XiaoHongShuCrawler] Launching browser using CDP mode")
                 self.browser_context = await self.launch_browser_with_cdp(
                     playwright,
                     playwright_proxy_format,
@@ -73,7 +99,7 @@ class XiaoHongShuCrawler(AbstractCrawler):
                     headless=config.CDP_HEADLESS,
                 )
             else:
-                utils.logger.info("[XiaoHongShuCrawler] 使用标准模式启动浏览器")
+                utils.logger.info("[XiaoHongShuCrawler] Launching browser using standard mode")
                 # Launch a browser context.
                 chromium = playwright.chromium
                 self.browser_context = await self.launch_browser(
@@ -88,21 +114,9 @@ class XiaoHongShuCrawler(AbstractCrawler):
             self.context_page = await self.browser_context.new_page()
             await self.context_page.goto(self.index_url)
 
-            # Create a client to interact with the xiaohongshu website.
+            # Create a client to interact with the Xiaohongshu website.
             self.xhs_client = await self.create_xhs_client(httpx_proxy_format)
-            probe = await self.xhs_client.combined_login_probe()
-            decision = choose_login_action(
-                probe,
-                interactive_allowed=os.getenv("MINDSPIDER_ALLOW_INTERACTIVE_LOGIN", "").lower()
-                in {"1", "true", "yes", "on"},
-            )
-            if decision.action == "interactive_verification":
-                await self.recover_verification_once(
-                    VerificationRequired(decision.error or "verification required")
-                )
-            if decision.action == "fail":
-                raise RuntimeError(decision.error)
-            if decision.action == "interactive_login":
+            if not await self.xhs_client.pong():
                 login_obj = XiaoHongShuLogin(
                     login_type=config.LOGIN_TYPE,
                     login_phone="",  # input your phone number
@@ -111,7 +125,10 @@ class XiaoHongShuCrawler(AbstractCrawler):
                     cookie_str=config.COOKIES,
                 )
                 await login_obj.begin()
-                await self.xhs_client.update_cookies(browser_context=self.browser_context)
+                await self.xhs_client.update_cookies(
+                    browser_context=self.browser_context,
+                    urls=self.cookie_urls,
+                )
 
             crawler_type_var.set(config.CRAWLER_TYPE)
             if config.CRAWLER_TYPE == "search":
@@ -130,59 +147,36 @@ class XiaoHongShuCrawler(AbstractCrawler):
 
     async def search(self) -> None:
         """Search for notes and retrieve their comment information."""
-        utils.logger.info("[XiaoHongShuCrawler.search] Begin search xiaohongshu keywords")
-        xhs_limit_count = 20  # xhs limit page fixed value
+        utils.logger.info("[XiaoHongShuCrawler.search] Begin search Xiaohongshu keywords")
+        xhs_limit_count = 20  # Xiaohongshu limit page fixed value
+        if config.CRAWLER_MAX_NOTES_COUNT < xhs_limit_count:
+            config.CRAWLER_MAX_NOTES_COUNT = xhs_limit_count
         start_page = config.START_PAGE
         for keyword in config.KEYWORDS.split(","):
             source_keyword_var.set(keyword)
             utils.logger.info(f"[XiaoHongShuCrawler.search] Current search keyword: {keyword}")
-            page = start_page
+            page = 1
             search_id = get_search_id()
-            kept_count = 0
-            while kept_count < config.CRAWLER_MAX_NOTES_COUNT:
+            while (page - start_page + 1) * xhs_limit_count <= config.CRAWLER_MAX_NOTES_COUNT:
                 if page < start_page:
                     utils.logger.info(f"[XiaoHongShuCrawler.search] Skip page {page}")
                     page += 1
                     continue
 
                 try:
-                    utils.logger.info(f"[XiaoHongShuCrawler.search] search xhs keyword: {keyword}, page: {page}")
+                    utils.logger.info(f"[XiaoHongShuCrawler.search] search Xiaohongshu keyword: {keyword}, page: {page}")
                     note_ids: List[str] = []
                     xsec_tokens: List[str] = []
-                    search_arguments = {
-                        "keyword": keyword,
-                        "search_id": search_id,
-                        "page": page,
-                        "sort": (
-                            SearchSortType(config.SORT_TYPE)
-                            if config.SORT_TYPE != ""
-                            else SearchSortType.GENERAL
-                        ),
-                    }
-                    try:
-                        notes_res = await self.xhs_client.get_note_by_keyword(
-                            **search_arguments
-                        )
-                    except VerificationRequired as exc:
-                        await self.recover_verification_once(exc)
-                        notes_res = await self.xhs_client.get_note_by_keyword(
-                            **search_arguments
-                        )
-                    if not notes_res:
-                        utils.logger.info("No more content!")
-                        break
-                    post_items = [
-                        post_item
-                        for post_item in notes_res.get("items", [])
-                        if post_item.get("model_type") not in ("rec_query", "hot_query")
-                    ]
-                    if not post_items:
-                        break
-                    post_items = bounded_items(
-                        post_items,
-                        config.CRAWLER_MAX_NOTES_COUNT,
-                        kept_count,
+                    notes_res = await self.xhs_client.get_note_by_keyword(
+                        keyword=keyword,
+                        search_id=search_id,
+                        page=page,
+                        sort=(SearchSortType(config.SORT_TYPE) if config.SORT_TYPE != "" else SearchSortType.GENERAL),
                     )
+                    utils.logger.info(f"[XiaoHongShuCrawler.search] Search notes response: {notes_res}")
+                    if not notes_res or not notes_res.get("has_more", False):
+                        utils.logger.info("[XiaoHongShuCrawler.search] No more content!")
+                        break
                     semaphore = asyncio.Semaphore(config.MAX_CONCURRENCY_NUM)
                     task_list = [
                         self.get_note_detail_async_task(
@@ -190,21 +184,18 @@ class XiaoHongShuCrawler(AbstractCrawler):
                             xsec_source=post_item.get("xsec_source"),
                             xsec_token=post_item.get("xsec_token"),
                             semaphore=semaphore,
-                        ) for post_item in post_items
+                        ) for post_item in notes_res.get("items", {}) if post_item.get("model_type") not in ("rec_query", "hot_query")
                     ]
-                    note_details = await asyncio.gather(*task_list)
-                    for note_detail in note_details:
-                        if note_detail:
-                            await xhs_store.update_xhs_note(note_detail)
-                            await self.get_notice_media(note_detail)
-                            note_ids.append(note_detail.get("note_id"))
-                            xsec_tokens.append(note_detail.get("xsec_token"))
-                            kept_count += 1
+                    note_details = await asyncio.gather(*task_list, return_exceptions=True)
+                    for note_detail in self._successful_note_details(note_details, "search"):
+                        await xhs_store.update_xhs_note(note_detail)
+                        await self.get_notice_media(note_detail)
+                        note_ids.append(note_detail.get("note_id"))
+                        xsec_tokens.append(note_detail.get("xsec_token"))
                     page += 1
+                    utils.logger.info(f"[XiaoHongShuCrawler.search] Note details: {note_details}")
                     await self.batch_get_note_comments(note_ids, xsec_tokens)
-                    if not notes_res.get("has_more", False):
-                        break
-                    
+
                     # Sleep after each page navigation
                     await asyncio.sleep(config.CRAWLER_MAX_SLEEP_SEC)
                     utils.logger.info(f"[XiaoHongShuCrawler.search] Sleeping for {config.CRAWLER_MAX_SLEEP_SEC} seconds after page {page-1}")
@@ -212,49 +203,9 @@ class XiaoHongShuCrawler(AbstractCrawler):
                     utils.logger.error("[XiaoHongShuCrawler.search] Get note detail error")
                     break
 
-    async def recover_verification_once(self, error: VerificationRequired) -> bool:
-        interactive_allowed = os.getenv(
-            "MINDSPIDER_ALLOW_INTERACTIVE_LOGIN", ""
-        ).lower() in {"1", "true", "yes", "on"}
-        if not interactive_allowed or getattr(
-            self, "_verification_recovery_attempted", False
-        ):
-            raise error
-
-        self._verification_recovery_attempted = True
-        timeout_sec = self._verification_wait_seconds()
-        try:
-            await asyncio.wait_for(
-                self.wait_for_verification(), timeout=timeout_sec + 1.0
-            )
-        except asyncio.TimeoutError as exc:
-            raise VerificationRequired("Xiaohongshu verification window expired") from exc
-
-        await self.xhs_client.update_cookies(self.browser_context)
-        if await self.xhs_client._api_probe_has_items() is not True:
-            raise error
-        return True
-
-    async def wait_for_verification(self) -> None:
-        wait_sec = self._verification_wait_seconds()
-        utils.logger.info(
-            "[XiaoHongShuCrawler] waiting for bounded interactive verification"
-        )
-        await self.context_page.wait_for_timeout(wait_sec * 1000)
-
-    @staticmethod
-    def _verification_wait_seconds() -> float:
-        try:
-            configured = float(
-                os.getenv("MINDSPIDER_VERIFICATION_WAIT_SEC", "120")
-            )
-        except (TypeError, ValueError):
-            configured = 120.0
-        return min(300.0, max(1.0, configured))
-
     async def get_creators_and_notes(self) -> None:
         """Get creator's notes and retrieve their comment information."""
-        utils.logger.info("[XiaoHongShuCrawler.get_creators_and_notes] Begin get xiaohongshu creators")
+        utils.logger.info("[XiaoHongShuCrawler.get_creators_and_notes] Begin get Xiaohongshu creators")
         for creator_url in config.XHS_CREATOR_ID_LIST:
             try:
                 # Parse creator URL to get user_id and security tokens
@@ -273,6 +224,13 @@ class XiaoHongShuCrawler(AbstractCrawler):
             except ValueError as e:
                 utils.logger.error(f"[XiaoHongShuCrawler.get_creators_and_notes] Failed to parse creator URL: {e}")
                 continue
+            except (IPBlockError, PlatformAccessError) as e:
+                # Access restricted on the creator homepage, skip this creator instead of crashing the run.
+                utils.logger.error(
+                    f"[XiaoHongShuCrawler.get_creators_and_notes] Access restricted for creator {creator_url}: {e}. "
+                    f"建议降低采集频率、更换 IP 或检查账号状态"
+                )
+                continue
 
             # Use fixed crawling interval
             crawl_interval = config.CRAWLER_MAX_SLEEP_SEC
@@ -281,6 +239,8 @@ class XiaoHongShuCrawler(AbstractCrawler):
                 user_id=user_id,
                 crawl_interval=crawl_interval,
                 callback=self.fetch_creator_notes_detail,
+                xsec_token=creator_info.xsec_token,
+                xsec_source=creator_info.xsec_source,
             )
 
             note_ids = []
@@ -291,9 +251,7 @@ class XiaoHongShuCrawler(AbstractCrawler):
             await self.batch_get_note_comments(note_ids, xsec_tokens)
 
     async def fetch_creator_notes_detail(self, note_list: List[Dict]):
-        """
-        Concurrently obtain the specified post list and save the data
-        """
+        """Concurrently obtain the specified post list and save the data"""
         semaphore = asyncio.Semaphore(config.MAX_CONCURRENCY_NUM)
         task_list = [
             self.get_note_detail_async_task(
@@ -304,18 +262,15 @@ class XiaoHongShuCrawler(AbstractCrawler):
             ) for post_item in note_list
         ]
 
-        note_details = await asyncio.gather(*task_list)
-        for note_detail in note_details:
-            if note_detail:
-                await xhs_store.update_xhs_note(note_detail)
-                await self.get_notice_media(note_detail)
+        note_details = await asyncio.gather(*task_list, return_exceptions=True)
+        for note_detail in self._successful_note_details(note_details, "fetch_creator_notes_detail"):
+            await xhs_store.update_xhs_note(note_detail)
+            await self.get_notice_media(note_detail)
 
     async def get_specified_notes(self):
-        """
-        Get the information and comments of the specified post
-        must be specified note_id, xsec_source, xsec_token⚠️⚠️⚠️
-        Returns:
+        """Get the information and comments of the specified post
 
+        Note: Must specify note_id, xsec_source, xsec_token
         """
         get_note_detail_task_list = []
         for full_note_url in config.XHS_SPECIFIED_NOTE_URL_LIST:
@@ -331,13 +286,12 @@ class XiaoHongShuCrawler(AbstractCrawler):
 
         need_get_comment_note_ids = []
         xsec_tokens = []
-        note_details = await asyncio.gather(*get_note_detail_task_list)
-        for note_detail in note_details:
-            if note_detail:
-                need_get_comment_note_ids.append(note_detail.get("note_id", ""))
-                xsec_tokens.append(note_detail.get("xsec_token", ""))
-                await xhs_store.update_xhs_note(note_detail)
-                await self.get_notice_media(note_detail)
+        note_details = await asyncio.gather(*get_note_detail_task_list, return_exceptions=True)
+        for note_detail in self._successful_note_details(note_details, "get_specified_notes"):
+            need_get_comment_note_ids.append(note_detail.get("note_id", ""))
+            xsec_tokens.append(note_detail.get("xsec_token", ""))
+            await xhs_store.update_xhs_note(note_detail)
+            await self.get_notice_media(note_detail)
         await self.batch_get_note_comments(need_get_comment_note_ids, xsec_tokens)
 
     async def get_note_detail_async_task(
@@ -359,21 +313,46 @@ class XiaoHongShuCrawler(AbstractCrawler):
             Dict: note detail
         """
         note_detail = None
+        utils.logger.info(f"[get_note_detail_async_task] Begin get note detail, note_id: {note_id}")
         async with semaphore:
             try:
-                utils.logger.info(f"[get_note_detail_async_task] Begin get note detail, note_id: {note_id}")
-                note_detail = await self.xhs_client.get_note_by_id_from_html(note_id, xsec_source, xsec_token, enable_cookie=True)
+                try:
+                    note_detail = await self.xhs_client.get_note_by_id(note_id, xsec_source, xsec_token)
+                except RetryError:
+                    pass
+
                 if not note_detail:
-                    raise Exception(f"[get_note_detail_async_task] Failed to get note detail, Id: {note_id}")
+                    try:
+                        note_detail = await self.xhs_client.get_note_by_id_from_html(note_id, xsec_source, xsec_token,
+                                                                                     enable_cookie=True)
+                    except (RetryError, json.JSONDecodeError) as ex:
+                        utils.logger.warning(
+                            f"[XiaoHongShuCrawler.get_note_detail_async_task] HTML fallback failed for note {note_id}: {ex}. Skip this note."
+                        )
+                        return None
+                    if not note_detail:
+                        utils.logger.warning(f"[skip] Failed to get note detail, Id: {note_id}, 跳过继续")
+                        return None
 
                 note_detail.update({"xsec_token": xsec_token, "xsec_source": xsec_source})
-                
+
                 # Sleep after fetching note detail
                 await asyncio.sleep(config.CRAWLER_MAX_SLEEP_SEC)
                 utils.logger.info(f"[get_note_detail_async_task] Sleeping for {config.CRAWLER_MAX_SLEEP_SEC} seconds after fetching note {note_id}")
-                
+
                 return note_detail
 
+            except NoteNotFoundError as ex:
+                utils.logger.warning(f"[XiaoHongShuCrawler.get_note_detail_async_task] Note not found: {note_id}, {ex}")
+                return None
+            except (IPBlockError, PlatformAccessError) as ex:
+                # Access restricted (IP block / rate limit / account security).
+                # Skip this note instead of aborting the whole asyncio.gather batch.
+                utils.logger.error(
+                    f"[XiaoHongShuCrawler.get_note_detail_async_task] Access restricted while getting note {note_id}: {ex}. "
+                    f"建议降低采集频率、更换 IP 或检查账号状态"
+                )
+                return None
             except DataFetchError as ex:
                 utils.logger.error(f"[XiaoHongShuCrawler.get_note_detail_async_task] Get note detail error: {ex}")
                 return None
@@ -409,17 +388,20 @@ class XiaoHongShuCrawler(AbstractCrawler):
                 xsec_token=xsec_token,
                 crawl_interval=crawl_interval,
                 callback=xhs_store.batch_update_xhs_note_comments,
-                max_count=CRAWLER_MAX_COMMENTS_COUNT_SINGLENOTES,
+                max_count=config.CRAWLER_MAX_COMMENTS_COUNT_SINGLENOTES,
             )
-            
+
             # Sleep after fetching comments
             await asyncio.sleep(crawl_interval)
             utils.logger.info(f"[XiaoHongShuCrawler.get_comments] Sleeping for {crawl_interval} seconds after fetching comments for note {note_id}")
 
     async def create_xhs_client(self, httpx_proxy: Optional[str]) -> XiaoHongShuClient:
-        """Create xhs client"""
-        utils.logger.info("[XiaoHongShuCrawler.create_xhs_client] Begin create xiaohongshu API client ...")
-        cookie_str, cookie_dict = utils.convert_cookies(await self.browser_context.cookies())
+        """Create Xiaohongshu client"""
+        utils.logger.info("[XiaoHongShuCrawler.create_xhs_client] Begin create Xiaohongshu API client ...")
+        cookie_str, cookie_dict = await utils.convert_browser_context_cookies(
+            self.browser_context,
+            urls=self.cookie_urls,
+        )
         xhs_client_obj = XiaoHongShuClient(
             proxy=httpx_proxy,
             headers={
@@ -427,10 +409,10 @@ class XiaoHongShuCrawler(AbstractCrawler):
                 "accept-language": "zh-CN,zh;q=0.9",
                 "cache-control": "no-cache",
                 "content-type": "application/json;charset=UTF-8",
-                "origin": "https://www.xiaohongshu.com",
+                "origin": self.index_url,
                 "pragma": "no-cache",
                 "priority": "u=1, i",
-                "referer": "https://www.xiaohongshu.com/",
+                "referer": f"{self.index_url}/",
                 "sec-ch-ua": '"Chromium";v="136", "Google Chrome";v="136", "Not.A/Brand";v="99"',
                 "sec-ch-ua-mobile": "?0",
                 "sec-ch-ua-platform": '"Windows"',
@@ -442,6 +424,7 @@ class XiaoHongShuCrawler(AbstractCrawler):
             },
             playwright_page=self.context_page,
             cookie_dict=cookie_dict,
+            proxy_ip_pool=self.ip_proxy_pool,  # Pass proxy pool for automatic refresh
         )
         return xhs_client_obj
 
@@ -482,9 +465,7 @@ class XiaoHongShuCrawler(AbstractCrawler):
         user_agent: Optional[str],
         headless: bool = True,
     ) -> BrowserContext:
-        """
-        使用CDP模式启动浏览器
-        """
+        """Launch browser using CDP mode"""
         try:
             self.cdp_manager = CDPBrowserManager()
             browser_context = await self.cdp_manager.launch_and_connect(
@@ -494,38 +475,26 @@ class XiaoHongShuCrawler(AbstractCrawler):
                 headless=headless,
             )
 
-            # 显示浏览器信息
+            # Display browser information
             browser_info = await self.cdp_manager.get_browser_info()
-            utils.logger.info(f"[XiaoHongShuCrawler] CDP浏览器信息: {browser_info}")
+            utils.logger.info(f"[XiaoHongShuCrawler] CDP browser info: {browser_info}")
 
             return browser_context
 
-        except CDPProfileBusyError:
-            failed_manager = self.cdp_manager
-            self.cdp_manager = None
-            if failed_manager:
-                await failed_manager.cleanup()
-            raise
         except Exception as e:
-            utils.logger.error(f"[XiaoHongShuCrawler] CDP模式启动失败，回退到标准模式: {e}")
-            failed_manager = self.cdp_manager
-            self.cdp_manager = None
-            if failed_manager:
-                await failed_manager.cleanup()
-            # 回退到标准模式
+            utils.logger.error(f"[XiaoHongShuCrawler] CDP mode launch failed, falling back to standard mode: {e}")
+            # Fall back to standard mode
             chromium = playwright.chromium
             return await self.launch_browser(chromium, playwright_proxy, user_agent, headless)
 
     async def close(self):
         """Close browser context"""
-        # 如果使用CDP模式，需要特殊处理
+        # Special handling if using CDP mode
         if self.cdp_manager:
             await self.cdp_manager.cleanup()
             self.cdp_manager = None
         else:
-            browser_context = getattr(self, "browser_context", None)
-            if browser_context:
-                await browser_context.close()
+            await self.browser_context.close()
         utils.logger.info("[XiaoHongShuCrawler.close] Browser context closed ...")
 
     async def get_notice_media(self, note_detail: Dict):
@@ -536,10 +505,10 @@ class XiaoHongShuCrawler(AbstractCrawler):
         await self.get_notice_video(note_detail)
 
     async def get_note_images(self, note_item: Dict):
-        """
-        get note images. please use get_notice_media
-        :param note_item:
-        :return:
+        """Get note images. Please use get_notice_media
+
+        Args:
+            note_item: Note item dictionary
         """
         if not config.ENABLE_GET_MEIDAS:
             return
@@ -566,10 +535,10 @@ class XiaoHongShuCrawler(AbstractCrawler):
             await xhs_store.update_xhs_note_image(note_id, content, extension_file_name)
 
     async def get_notice_video(self, note_item: Dict):
-        """
-        get note videos. please use get_notice_media
-        :param note_item:
-        :return:
+        """Get note videos. Please use get_notice_media
+
+        Args:
+            note_item: Note item dictionary
         """
         if not config.ENABLE_GET_MEIDAS:
             return

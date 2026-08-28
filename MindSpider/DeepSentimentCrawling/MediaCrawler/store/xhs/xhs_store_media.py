@@ -1,3 +1,12 @@
+# -*- coding: utf-8 -*-
+# Copyright (c) 2025 relakkes@gmail.com
+#
+# This file is part of MediaCrawler project.
+# Repository: https://github.com/NanmiCoder/MediaCrawler/blob/main/store/xhs/xhs_store_media.py
+# GitHub: https://github.com/NanmiCoder
+# Licensed under NON-COMMERCIAL LEARNING LICENSE 1.1
+#
+
 # 声明：本代码仅供学习和研究目的使用。使用者应遵守以下原则：
 # 1. 不得用于任何商业用途。
 # 2. 使用时应遵守目标平台的使用条款和robots.txt规则。
@@ -11,7 +20,7 @@
 # -*- coding: utf-8 -*-
 # @Author  : helloteemo
 # @Time    : 2024/7/11 22:35
-# @Desc    : 小红书媒体保存
+# @Desc    : Xiaohongshu media storage
 import pathlib
 from typing import Dict
 
@@ -19,15 +28,20 @@ import aiofiles
 
 from base.base_crawler import AbstractStoreImage, AbstractStoreVideo
 from tools import utils
+import config
 
 
 class XiaoHongShuImage(AbstractStoreImage):
-    image_store_path: str = "data/xhs/images"
+    def __init__(self):
+        if config.SAVE_DATA_PATH:
+            self.image_store_path = f"{config.SAVE_DATA_PATH}/xhs/images"
+        else:
+            self.image_store_path = "data/xhs/images"
 
     async def store_image(self, image_content_item: Dict):
         """
         store content
-        
+
         Args:
             image_content_item:
 
@@ -39,7 +53,7 @@ class XiaoHongShuImage(AbstractStoreImage):
     def make_save_file_name(self, notice_id: str, extension_file_name: str) -> str:
         """
         make save file name by store type
-        
+
         Args:
             notice_id: notice id
             extension_file_name: image filename with extension
@@ -52,7 +66,7 @@ class XiaoHongShuImage(AbstractStoreImage):
     async def save_image(self, notice_id: str, pic_content: str, extension_file_name):
         """
         save image to local
-        
+
         Args:
             notice_id: notice id
             pic_content: image content
@@ -69,12 +83,16 @@ class XiaoHongShuImage(AbstractStoreImage):
 
 
 class XiaoHongShuVideo(AbstractStoreVideo):
-    video_store_path: str = "data/xhs/videos"
+    def __init__(self):
+        if config.SAVE_DATA_PATH:
+            self.video_store_path = f"{config.SAVE_DATA_PATH}/xhs/videos"
+        else:
+            self.video_store_path = "data/xhs/videos"
 
     async def store_video(self, video_content_item: Dict):
         """
         store content
-        
+
         Args:
             video_content_item:
 
@@ -86,7 +104,7 @@ class XiaoHongShuVideo(AbstractStoreVideo):
     def make_save_file_name(self, notice_id: str, extension_file_name: str) -> str:
         """
         make save file name by store type
-        
+
         Args:
             notice_id: notice id
             extension_file_name: video filename with extension
@@ -99,7 +117,7 @@ class XiaoHongShuVideo(AbstractStoreVideo):
     async def save_video(self, notice_id: str, video_content: str, extension_file_name):
         """
         save video to local
-        
+
         Args:
             notice_id: notice id
             video_content: video content

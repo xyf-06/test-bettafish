@@ -1,3 +1,12 @@
+# -*- coding: utf-8 -*-
+# Copyright (c) 2025 relakkes@gmail.com
+#
+# This file is part of MediaCrawler project.
+# Repository: https://github.com/NanmiCoder/MediaCrawler/blob/main/store/douyin/douyin_store_media.py
+# GitHub: https://github.com/NanmiCoder
+# Licensed under NON-COMMERCIAL LEARNING LICENSE 1.1
+#
+
 # 声明：本代码仅供学习和研究目的使用。使用者应遵守以下原则：
 # 1. 不得用于任何商业用途。
 # 2. 使用时应遵守目标平台的使用条款和robots.txt规则。
@@ -15,15 +24,20 @@ import aiofiles
 
 from base.base_crawler import AbstractStoreImage, AbstractStoreVideo
 from tools import utils
+import config
 
 
 class DouYinImage(AbstractStoreImage):
-    image_store_path: str = "data/douyin/images"
+    def __init__(self):
+        if config.SAVE_DATA_PATH:
+            self.image_store_path = f"{config.SAVE_DATA_PATH}/douyin/images"
+        else:
+            self.image_store_path = "data/douyin/images"
 
     async def store_image(self, image_content_item: Dict):
         """
         store content
-        
+
         Args:
             image_content_item:
 
@@ -35,7 +49,7 @@ class DouYinImage(AbstractStoreImage):
     def make_save_file_name(self, aweme_id: str, extension_file_name: str) -> str:
         """
         make save file name by store type
-        
+
         Args:
             aweme_id: aweme id
             extension_file_name: image filename with extension
@@ -48,7 +62,7 @@ class DouYinImage(AbstractStoreImage):
     async def save_image(self, aweme_id: str, pic_content: str, extension_file_name):
         """
         save image to local
-        
+
         Args:
             aweme_id: aweme id
             pic_content: image content
@@ -65,12 +79,16 @@ class DouYinImage(AbstractStoreImage):
 
 
 class DouYinVideo(AbstractStoreVideo):
-    video_store_path: str = "data/douyin/videos"
+    def __init__(self):
+        if config.SAVE_DATA_PATH:
+            self.video_store_path = f"{config.SAVE_DATA_PATH}/douyin/videos"
+        else:
+            self.video_store_path = "data/douyin/videos"
 
     async def store_video(self, video_content_item: Dict):
         """
         store content
-        
+
         Args:
             video_content_item:
 
@@ -82,7 +100,7 @@ class DouYinVideo(AbstractStoreVideo):
     def make_save_file_name(self, aweme_id: str, extension_file_name: str) -> str:
         """
         make save file name by store type
-        
+
         Args:
             aweme_id: aweme id
             extension_file_name: video filename with extension
@@ -95,7 +113,7 @@ class DouYinVideo(AbstractStoreVideo):
     async def save_video(self, aweme_id: str, video_content: str, extension_file_name):
         """
         save video to local
-        
+
         Args:
             aweme_id: aweme id
             video_content: video content
